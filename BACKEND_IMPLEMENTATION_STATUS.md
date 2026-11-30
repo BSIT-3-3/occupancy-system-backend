@@ -1,0 +1,146 @@
+# Backend Implementation Status
+
+## Implementation summary
+
+This is a source review of the supplied checklist, updated after the authentication and startup fixes. `create_app()` now returns the Flask app, and blueprints are registered once in `api/__init__.py`. The test suite passes. Statuses still mark routes as **Partially Implemented** where their paths or behavior differ from the supplied contract. Many management routes use `/rooms` or `/devices`, rather than the required `/api/...` paths.
+
+The code has database backed room/device management, admin JWT sessions, device key checks, heartbeats, occupancy event handling, assistance workflows, and emergency broadcast records. The dashboard, notification, log, and report modules are largely absent.
+
+## Authentication and accounts
+
+| Endpoint / Feature | Status | Remarks |
+| ------------------ | ------ | ------- |
+| POST `/api/auth/login` | Implemented | Validates active ADMIN credentials and creates a database backed access/refresh session. `api/authentication/routes.py`, `services/authentication/auth.py`, `services/authentication/tokens.py` |
+| Administrator authorization | Implemented | `admin_required` checks active ADMIN accounts on protected management and history routes; device generated writes use device keys. `api/security.py`, `api/assistance/routes.py`, `api/occupancy/routes.py` |
+| Password hashing | Implemented | Admin creation and account updates hash passwords; login verifies hashes. `cli.py`, `services/authentication/user.py`, `services/authentication/auth.py` |
+| Gateway/device authentication | Partially Implemented | Per-device keys protect device and forwarded gateway requests; a separate Gateway identity/credential is still undecided. `services/security/device_auth.py`, `api/gateway/routes.py`, `api/assistance/routes.py` |
+| POST `/api/auth/logout` (optional) | Implemented | Revokes the current database session and its access/refresh tokens. `api/authentication/routes.py`, `services/authentication/tokens.py`, `api/security.py` |
+| User account management (clarify) | Needs Clarification | Admin protected `/users` CRUD manages ADMIN accounts; public `/api/auth/register` now creates USER accounts that cannot admin-login. The requirement still does not decide whether admins should manage additional account types. `api/users/routes.py`, `services/authentication/user.py`, `api/authentication/routes.py` |
+
+## Rooms
+
+| Endpoint / Feature | Status | Remarks |
+| ------------------ | ------ | ------- |
+| GET `/api/rooms` | Partially Implemented | Database backed list exists at `/rooms`; required path differs. `api/room_management/routes.py`, `services/room/room.py` |
+| GET `/api/rooms/{id}` | Partially Implemented | `/rooms/{id}` returns room and occupancy fields but no assigned device. `api/room_management/routes.py`, `database/models/room.py` |
+| POST `/api/rooms` | Partially Implemented | Validated creation and unique room number exist at `/rooms`. `api/room_management/routes.py`, `services/room/room.py` |
+| PATCH `/api/rooms/{id}` | Partially Implemented | Validated update exists at `/rooms/{id}`. `api/room_management/routes.py`, `services/room/room.py` |
+| PATCH `/api/rooms/{id}/status` | Partially Implemented | `is_active` can be patched at `/rooms/{id}`; no dedicated status route. `api/room_management/routes.py`, `services/room/room.py` |
+| PUT `/api/rooms/{id}/device` | Partially Implemented | Device registration and `/devices/{id}` update assign or reassign a device, with a one-device-per-room constraint; no specified room route. `api/device_management/routes.py`, `services/device/device.py`, `database/models/room_device.py` |
+
+## Devices
+
+| Endpoint / Feature | Status | Remarks |
+| ------------------ | ------ | ------- |
+| GET `/api/devices` | Partially Implemented | Database backed list exists at `/devices`; required path differs. `api/device_management/routes.py`, `services/device/device.py` |
+| GET `/api/devices/{id}` | Partially Implemented | `/devices/{id}` returns registration details; communication status is separate at `/api/device-monitoring/devices/{id}/status`. `api/device_management/routes.py`, `api/device_monitoring/routes.py` |
+| POST `/api/devices` | Partially Implemented | `/devices` validates unique ID/code and room assignment; devices start PENDING and require CLI key provisioning. `api/device_management/routes.py`, `services/device/device.py`, `cli.py` |
+| POST `/api/devices/status` | Partially Implemented | Authenticated heartbeat updates communication state at `/api/device-monitoring/heartbeat`; required gateway path and message contract differ. Offline reconciliation requires an external schedule. `api/device_monitoring/routes.py`, `services/device/heartbeat.py`, `services/device/monitoring.py` |
+| PATCH `/api/devices/{id}` (clarify) | Needs Clarification | `/devices/{id}` edits code, name, room, and limited registration status, but permitted configuration fields remain unspecified. `api/device_management/routes.py`, `services/device/device.py` |
+| Device activation/deactivation (clarify) | Needs Clarification | Deactivation exists through `/devices/{id}` or DELETE; activation requires the `rotate-device-key --activate` CLI. Desired API control is unspecified. `api/device_management/routes.py`, `services/security/device_keys.py`, `cli.py` |
+| Firmware version tracking (optional) | Not Implemented | No firmware field in the device model or management API. `database/models/room_device.py`, `api/device_management/routes.py` |
+
+## Occupancy
+
+| Endpoint / Feature | Status | Remarks |
+| ------------------ | ------ | ------- |
+| POST `/api/occupancy/events` | Implemented | Validates device key, room assignment, and status, then stores event and updates room. `api/occupancy/routes.py`, `services/occupancy/events.py`, `database/models/occupancy_event.py` |
+| GET `/api/occupancy/events` | Implemented | Admin protected event history query supports a limit; room filtering remains a separate checklist item. `api/occupancy/routes.py` |
+| GET `/api/rooms/{id}/occupancy` (or room details) | Partially Implemented | Current status is stored and returned by `/rooms/{id}`; required `/api/rooms` path differs. `database/models/room.py`, `api/room_management/routes.py` |
+| GET `/api/rooms/{id}/occupancy/history` (or filtered events) | Not Implemented | No room history route or room filter on the general event list. `api/occupancy/routes.py` |
+
+## Assistance
+
+| Endpoint / Feature | Status | Remarks |
+| ------------------ | ------ | ------- |
+| POST `/api/assistance/requests` | Partially Implemented | Authenticated `/assistance-requests` stores PENDING requests and checks room/device association; required path differs. `api/assistance/routes.py`, `database/models/assistance_request.py` |
+| GET `/api/assistance/requests` | Partially Implemented | Admin protected `/assistance-requests` lists history, but has no active filter and uses a different path. `api/assistance/routes.py` |
+| GET `/api/assistance/requests/{id}` | Partially Implemented | Admin protected detail lookup exists at `/assistance-requests/{id}`; required path differs. `api/assistance/routes.py` |
+| PATCH `/api/assistance/requests/{id}/acknowledge` | Partially Implemented | PENDING to ACKNOWLEDGED transition and timestamp exist through admin protected PUT `/assistance-requests/{id}`; required route is absent. `api/assistance/routes.py` |
+| PATCH `/api/assistance/requests/{id}/resolve` (clarify) | Needs Clarification | ACKNOWLEDGED to RESOLVED exists through PUT, but whether resolution is required and its API contract are undecided. `api/assistance/routes.py` |
+
+## Emergencies and gateway commands
+
+| Endpoint / Feature | Status | Remarks |
+| ------------------ | ------ | ------- |
+| POST `/api/emergencies` | Partially Implemented | Admin protected `/api/admin/emergency-broadcasts` validates target rooms and stores PENDING records; no command dispatch. `api/emergency_notification/routes.py`, `services/emergency_notification/broadcast.py` |
+| GET `/api/emergencies` | Not Implemented | No emergency list/history query route. `api/emergency_notification/routes.py` |
+| GET `/api/emergencies/{id}` | Not Implemented | No detail/recipient lookup route; targets are only returned on creation. `api/emergency_notification/routes.py` |
+| POST `/api/emergencies/{id}/acknowledgments` (clarify) | Needs Clarification | Provisional device authenticated gateway acknowledgment exists at `/api/gateway/emergency-broadcasts/{id}/acknowledgments`; sender/meaning and required path await decision. `api/emergency_notification/routes.py`, `docs/proposed-gateway-broadcast-contract.md` |
+| PATCH `/api/emergencies/{id}/cancel` | Not Implemented | No cancellation route or canceled state. `api/emergency_notification/routes.py`, `database/models/emergency_broadcast.py` |
+| GET `/api/gateway/commands` | Not Implemented | No pending command feed; only a proposed contract is documented. `docs/proposed-gateway-broadcast-contract.md`, `api/emergency_notification/routes.py` |
+| POST `/api/gateway/commands/{id}/result` | Not Implemented | Dispatch state helper exists, but no result reporting route or command execution handler. `services/emergency_notification/broadcast.py`, `docs/proposed-gateway-broadcast-contract.md` |
+
+## Gateway communication
+
+| Endpoint / Feature | Status | Remarks |
+| ------------------ | ------ | ------- |
+| Receive occupancy messages | Implemented | `/api/gateway/messages` validates a registered device key, stores the event, and updates its assigned active room. `api/gateway/routes.py`, `services/security/device_auth.py` |
+| Receive assistance messages | Partially Implemented | Authenticated `/assistance-requests` accepts forwarded device requests, but the gateway message endpoint has no assistance message type. `api/gateway/routes.py`, `api/assistance/routes.py` |
+| Receive device status messages | Partially Implemented | Authenticated heartbeat handles status indirectly, but not the specified gateway status route/message. `api/device_monitoring/routes.py`, `services/device/heartbeat.py` |
+| Send emergency commands | Not Implemented | Broadcast targets are persisted, with no gateway pending feed or push delivery. `services/emergency_notification/broadcast.py`, `api/emergency_notification/routes.py` |
+| Incoming message validation | Partially Implemented | Device keys and key fields are checked; gateway identity is descriptive only and message-type rules are not fully defined. `api/occupancy/routes.py`, `api/device_monitoring/routes.py`, `api/gateway/routes.py` |
+| Communication error handling | Partially Implemented | Database failures return errors; no persistent gateway/LoRa failure records. `api/gateway/routes.py`, `api/responses.py` |
+| Message acknowledgment (clarify) | Needs Clarification | HTTP success responses and emergency receipt acknowledgment exist; the general message acknowledgment contract is undefined. `api/gateway/routes.py`, `api/emergency_notification/routes.py` |
+| Retry mechanism (clarify) | Needs Clarification | No backend retry workflow; retry ownership and rules are unspecified. `docs/device-authentication-and-heartbeat.md`, `docs/proposed-gateway-broadcast-contract.md` |
+
+## Dashboard
+
+| Endpoint / Feature | Status | Remarks |
+| ------------------ | ------ | ------- |
+| GET `/api/dashboard/summary` (optional route) | Not Implemented | No aggregate route; device counts alone are available under `/api/device-monitoring/summary`. `api/device_monitoring/routes.py` |
+| Total room count | Not Implemented | No dashboard count query. `services/room/room.py` |
+| Available room count | Not Implemented | No dashboard count query. `services/room/room.py` |
+| Occupied room count | Not Implemented | No dashboard count query. `services/room/room.py` |
+| Active assistance count | Not Implemented | No dashboard count query. `api/assistance/routes.py` |
+| Active emergency count | Not Implemented | No dashboard count query. `api/emergency_notification/routes.py` |
+| Online device count | Partially Implemented | Query exists in device monitoring summary; offline timeout depends on scheduled CLI reconciliation. `services/device/monitoring.py`, `api/device_monitoring/routes.py`, `cli.py` |
+| Offline device count | Partially Implemented | Same summary query and scheduling limitation. `services/device/monitoring.py`, `api/device_monitoring/routes.py`, `cli.py` |
+
+## Notifications
+
+| Endpoint / Feature | Status | Remarks |
+| ------------------ | ------ | ------- |
+| GET `/api/notifications` | Not Implemented | No notification model or route. `database/models/`, `api/` |
+| Occupancy notifications | Not Implemented | Occupancy persistence does not create administrator notifications. `services/occupancy/events.py` |
+| Assistance notifications | Not Implemented | Assistance persistence does not create administrator notifications. `api/assistance/routes.py` |
+| Emergency notifications | Not Implemented | Broadcast records target rooms, with no administrator notification history. `services/emergency_notification/broadcast.py` |
+| Device notifications | Not Implemented | Status transitions are logged, but no administrator notification is generated. `services/device/heartbeat.py`, `services/device/monitoring.py` |
+| Timely notification delivery | Not Implemented | No push, stream, or polling notification API. `api/` |
+| Read/unread notification management (clarify) | Needs Clarification | Need for individual read state is undecided; no notification store exists. `database/models/` |
+
+## Logs
+
+| Endpoint / Feature | Status | Remarks |
+| ------------------ | ------ | ------- |
+| GET `/api/logs/events` | Not Implemented | No general system event log/query route; occupancy and device status have separate records. `api/occupancy/routes.py`, `database/models/device_status_log.py` |
+| GET `/api/logs/system` | Not Implemented | No persistent system log model or API. `api/`, `database/models/` |
+| GET `/api/logs/communication` | Not Implemented | No gateway/LoRa communication log model or API. `api/gateway/routes.py`, `database/models/` |
+| GET `/api/logs/audit` | Not Implemented | No administrator audit model or API. `api/`, `database/models/` |
+| Automatic event logging | Partially Implemented | Occupancy events and device status transitions are persisted; no general event logging. `services/occupancy/events.py`, `services/device/heartbeat.py`, `services/device/monitoring.py` |
+| Automatic audit logging | Not Implemented | Admin actions are not persisted as audit records. `api/room_management/routes.py`, `api/device_management/routes.py` |
+| Automatic error logging | Partially Implemented | Some database and unexpected failures reach the Flask logger; no persistent system/communication error history. `api/responses.py`, `api/gateway/routes.py` |
+
+## Reports and health
+
+| Endpoint / Feature | Status | Remarks |
+| ------------------ | ------ | ------- |
+| GET `/api/reports/occupancy` | Not Implemented | No room/daily/monthly reporting query or route. `api/occupancy/routes.py` |
+| GET `/api/reports/utilization` | Not Implemented | No utilization query or route. `api/` |
+| GET `/api/reports/assistance` | Not Implemented | No response report query or route. `api/assistance/routes.py` |
+| GET `/api/reports/emergencies` | Not Implemented | No emergency report route. `api/emergency_notification/routes.py` |
+| GET `/api/reports/notifications` | Not Implemented | No notification store or report route. `database/models/`, `api/` |
+| GET `/api/reports/devices` | Not Implemented | Status history exists but no device report route. `api/device_monitoring/routes.py` |
+| GET `/api/reports/events` | Not Implemented | No system event report route. `api/` |
+| GET `/api/reports/audit` | Not Implemented | No audit records or report route. `database/models/`, `api/` |
+| Report export (clarify) | Needs Clarification | Format and export responsibility are undecided; no export code. `api/` |
+| GET `/api/health` (optional) | Partially Implemented | A simple `/health` response exists, but the required optional path differs. `api/general/routes.py` |
+| GET `/api/health/database` | Not Implemented | No connectivity check route. `api/general/routes.py` |
+
+## Recommended development priorities
+
+1. Align remaining required `/api/...` paths and settle whether the Gateway needs its own identity beyond per-device keys.
+2. Complete gateway assistance message routing and add emergency command delivery/results.
+3. Add emergency history/detail/cancellation and the required dashboard aggregates.
+4. Add notification delivery/history and event, communication, system, and audit logs; build reports from those records.
+5. Resolve checklist items marked for clarification, then add optional firmware, export, and health routes if selected.

@@ -12,8 +12,8 @@ The backend implements:
 - Per-device random credentials provisioned by an operator through a Flask CLI
   command.
 - A SHA-256 credential digest stored in `room_device.credential_hash`.
-- Device-key authentication for heartbeat and occupancy-event requests using
-  the `X-Device-Key` HTTP header.
+- Device-key authentication for heartbeat, occupancy-event, assistance-request,
+  and forwarded gateway occupancy requests using the `X-Device-Key` HTTP header.
 - Heartbeat receipt at `POST /api/device-monitoring/heartbeat`.
 - Current connectivity fields on `room_device`, and transition history in
   `device_status_log`.
@@ -67,6 +67,12 @@ For a request, the backend:
 4. Requires `registration_status` to be `REGISTERED`.
 5. For a heartbeat, also requires the assigned room to exist and be active.
 
+Occupancy and assistance requests also verify that the authenticated device is
+assigned to the supplied room. The gateway occupancy route derives the room
+from the authenticated device. Inactive rooms reject all three event types.
+The `gateway_id` field on forwarded messages is descriptive metadata; this
+backend does not maintain a separate Gateway identity or credential.
+
 Unknown devices and incorrect/missing keys receive `401 Invalid device
 credentials`. A correct key for a device that is not registered receives a
 `403` response. A heartbeat from a registered device assigned to an inactive
@@ -74,6 +80,12 @@ room also receives `403`.
 
 This device key is separate from user JWTs. The embedded-device requests do not
 use a WinForms user's access or refresh token.
+
+Device-generated assistance requests use `POST /assistance-requests` with
+`room_id`, `device_id`, and `X-Device-Key`. Forwarded occupancy messages use
+`POST /api/gateway/messages` with the existing gateway payload and the key for
+its `device_id`. Assistance history and status changes require an administrator
+access token.
 
 ## Embedded device and Gateway communication
 

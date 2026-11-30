@@ -102,15 +102,4 @@ def create_app(config_override=None):
         )
 
 
-    from api.assistance.routes import assistance_bp  # noqa: F401
-
-    from api.assistance.routes import assistance_bp
-    from api.device_management.routes import device_bp
-    from api.gateway.routes import gateway_bp
-    from api.occupancy.routes import occupancy_bp
-
-    app.register_blueprint(assistance_bp)
-    app.register_blueprint(device_bp)
-    app.register_blueprint(occupancy_bp)
-    app.register_blueprint(gateway_bp)
-
+    return app

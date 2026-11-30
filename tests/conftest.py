@@ -1,7 +1,5 @@
-from datetime import UTC, datetime, timedelta
-
 import hashlib
-
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from flask_jwt_extended import create_access_token
@@ -76,9 +74,8 @@ def client(app):
         )
         db.session.commit()
 
-        token = create_access_token(identity=str(app.config["TEST_ADMIN_ID"]))
-
-
+    client.environ_base["HTTP_AUTHORIZATION"] = f"Bearer {token}"
+    return client
 
 
 @pytest.fixture

@@ -1,21 +1,16 @@
 from flask import Blueprint, current_app, request
 from sqlalchemy.exc import SQLAlchemyError
 
-
-from api.responses import error_response, service_error_response, success_response
-from database.extensions import db, limiter
-from services.errors import ServiceError
-from services.occupancy.events import create_occupancy_event as record_occupancy_event
-from services.security.rate_limits import DEVICE, device_key_func
 from api.responses import error_response, success_response
 from api.security import admin_required
-from database.extensions import db
+from database.extensions import db, limiter
 from database.models.occupancy_event import OccupancyEvent
 from database.models.room import Room
 from database.models.room_device import RoomDevice
 from services.errors import (
     AssociationError,
     InactiveDeviceError,
+    InactiveRoomError,
     InvalidDeviceCredentialsError,
     NotFoundError,
     ServiceError,
@@ -23,6 +18,7 @@ from services.errors import (
 from services.occupancy.events import (
     create_occupancy_event as record_occupancy_event,
 )
+from services.security.rate_limits import DEVICE, device_key_func
 
 occupancy_bp = Blueprint("occupancy", __name__, url_prefix="/api/occupancy")
 
@@ -46,6 +42,9 @@ def handle_service_error(error):
         return error_response(str(error), 401, **error.details)
 
     if isinstance(error, InactiveDeviceError):
+        return error_response(str(error), 403, **error.details)
+
+    if isinstance(error, InactiveRoomError):
         return error_response(str(error), 403, **error.details)
 
     if isinstance(error, AssociationError):
@@ -210,6 +209,7 @@ def get_occupancy_events():
 
 # GET BY ID: RETRIEVE ONE OCCUPANCY EVENT
 @occupancy_bp.get("/events/<int:event_id>")
+@admin_required
 def get_occupancy_event(event_id):
     event = db.session.get(OccupancyEvent, event_id)
 
@@ -225,6 +225,7 @@ def get_occupancy_event(event_id):
 
 # PUT BY ID: UPDATE AN OCCUPANCY EVENT
 @occupancy_bp.put("/events/<int:event_id>")
+@admin_required
 def update_occupancy_event(event_id):
     event = db.session.get(OccupancyEvent, event_id)
 
@@ -348,6 +349,7 @@ def update_occupancy_event(event_id):
 
 # DELETE BY ID: DELETE AN OCCUPANCY EVENT
 @occupancy_bp.delete("/events/<int:event_id>")
+@admin_required
 def delete_occupancy_event(event_id):
     event = db.session.get(OccupancyEvent, event_id)
 

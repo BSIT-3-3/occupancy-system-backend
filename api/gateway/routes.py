@@ -3,15 +3,62 @@ from datetime import datetime
 from flask import Blueprint, jsonify, request
 from sqlalchemy.exc import SQLAlchemyError
 
-from database.extensions import db
+from api.responses import service_error_response
+from database.extensions import db, limiter
 from database.models.occupancy_event import OccupancyEvent
-from database.models.room_device import RoomDevice
+from services.errors import ServiceError
+from services.security.device_auth import authenticate_device
+from services.security.rate_limits import DEVICE, device_key_func
 
 gateway_bp = Blueprint("gateway", __name__, url_prefix="/api/gateway")
 
 
 @gateway_bp.post("/messages")
+@limiter.limit(DEVICE, key_func=device_key_func)
 def receive_gateway_message():
+    """Accept a forwarded occupancy event for an authenticated Room Node.
+    ---
+    tags:
+      - Gateway
+    consumes:
+      - application/json
+    parameters:
+      - in: header
+        name: X-Device-Key
+        type: string
+        required: true
+        description: Credential of the Room Node identified by device_id
+      - in: body
+        name: body
+        required: true
+        schema:
+          type: object
+          required: [gateway_id, device_id, event_type, occupancy_status, timestamp]
+          properties:
+            gateway_id:
+              type: string
+            device_id:
+              type: string
+            event_type:
+              type: string
+            occupancy_status:
+              type: string
+              enum: [AVAILABLE, OCCUPIED]
+            timestamp:
+              type: string
+              format: date-time
+    responses:
+      201:
+        description: Event stored and room occupancy updated
+      400:
+        description: Invalid message
+      401:
+        description: Invalid device credentials
+      403:
+        description: Device is not registered or room is inactive
+      404:
+        description: Assigned room not found
+    """
     if not request.is_json:
         return jsonify({"error": "Request must use JSON format"}), 400
 
@@ -85,22 +132,14 @@ def receive_gateway_message():
     device_id = device_id.strip()
 
     try:
-        device = db.session.get(RoomDevice, device_id)
-
-        if device is None:
-            return jsonify(
-                {"error": "Room device not found", "device_id": device_id}
-            ), 404
-
-        if device.registration_status != "ACTIVE":
-            return jsonify(
-                {"error": "Room device is not active", "device_id": device_id}
-            ), 403
+        device = authenticate_device(device_id, request.headers.get("X-Device-Key"))
 
         room = device.room
 
         if room is None:
             return jsonify({"error": "Registered room not found"}), 404
+        if not room.is_active:
+            return jsonify({"error": "Room is inactive"}), 403
 
         event = OccupancyEvent(
             room_id=device.room_id,
@@ -131,6 +170,8 @@ def receive_gateway_message():
             }
         ), 201
 
+    except ServiceError as error:
+        return service_error_response(error)
     except SQLAlchemyError:
         db.session.rollback()
 
