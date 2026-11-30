@@ -4,7 +4,7 @@
 
 This is a source review of the supplied checklist, updated after the authentication and startup fixes. `create_app()` now returns the Flask app, and blueprints are registered once in `api/__init__.py`. The test suite passes. Statuses still mark routes as **Partially Implemented** where their paths or behavior differ from the supplied contract. Many management routes use `/rooms` or `/devices`, rather than the required `/api/...` paths.
 
-The code has database backed room/device management, admin JWT sessions, device key checks, heartbeats, occupancy event handling, assistance workflows, emergency broadcast records, dashboard summaries, and administrator notification history. The log and report modules are largely absent.
+The code has database backed room/device management, admin JWT sessions, device key checks, heartbeats, occupancy event handling, assistance workflows, emergency broadcast records, dashboard summaries, administrator notifications, and activity logs. The report module is largely absent.
 
 ## Authentication and accounts
 
@@ -114,13 +114,13 @@ The code has database backed room/device management, admin JWT sessions, device 
 
 | Endpoint / Feature | Status | Remarks |
 | ------------------ | ------ | ------- |
-| GET `/api/logs/events` | Not Implemented | No general system event log/query route; occupancy and device status have separate records. `api/occupancy/routes.py`, `database/models/device_status_log.py` |
-| GET `/api/logs/system` | Not Implemented | No persistent system log model or API. `api/`, `database/models/` |
-| GET `/api/logs/communication` | Not Implemented | No gateway/LoRa communication log model or API. `api/gateway/routes.py`, `database/models/` |
-| GET `/api/logs/audit` | Not Implemented | No administrator audit model or API. `api/`, `database/models/` |
-| Automatic event logging | Partially Implemented | Occupancy events and device status transitions are persisted; no general event logging. `services/occupancy/events.py`, `services/device/heartbeat.py`, `services/device/monitoring.py` |
-| Automatic audit logging | Not Implemented | Admin actions are not persisted as audit records. `api/room_management/routes.py`, `api/device_management/routes.py` |
-| Automatic error logging | Partially Implemented | Some database and unexpected failures reach the Flask logger; no persistent system/communication error history. `api/responses.py`, `api/gateway/routes.py` |
+| GET `/api/logs/events` | Implemented | Admin-protected event log for occupancy, assistance, device transitions, and emergency creation. `api/logs/routes.py`, `database/models/activity_log.py` |
+| GET `/api/logs/system` | Implemented | Admin-protected persisted HTTP 5xx history when the database can accept the record. `services/activity_log/request_logging.py` |
+| GET `/api/logs/communication` | Implemented | Accepted Gateway occupancy messages, broadcast dispatch/failure/acknowledgment, and rejected gateway requests are logged without credentials or raw payloads. `services/gateway/messages.py`, `services/emergency_notification/broadcast.py`, `services/activity_log/request_logging.py` |
+| GET `/api/logs/audit` | Implemented | Successful authentication/account/admin mutations and rejected login attempts are recorded with actor and resource IDs where available. `services/activity_log/request_logging.py` |
+| Automatic event logging | Implemented | Core event logs share their source transaction and use unique source keys to avoid retry duplicates. `services/occupancy/events.py`, `services/device/heartbeat.py`, `services/device/monitoring.py` |
+| Automatic audit logging | Implemented, best effort | Request-level audit records are committed after a successful operation; a logging write failure is reported to the Flask logger. `services/activity_log/request_logging.py` |
+| Automatic error logging | Implemented, best effort | HTTP 5xx responses create sanitized system logs when database writes are available; database outages still rely on the Flask logger. `services/activity_log/request_logging.py` |
 
 ## Reports and health
 
@@ -143,5 +143,5 @@ The code has database backed room/device management, admin JWT sessions, device 
 1. Align remaining required `/api/...` paths and settle whether the Gateway needs its own identity beyond per-device keys.
 2. Complete gateway assistance message routing and add emergency command delivery/results.
 3. Add emergency history/detail/cancellation and the required dashboard aggregates.
-4. Add event, communication, system, and audit logs and build reports from those records.
+4. Build reports from the existing event, communication, system, and audit records.
 5. Resolve checklist items marked for clarification, then add optional firmware, export, and health routes if selected.

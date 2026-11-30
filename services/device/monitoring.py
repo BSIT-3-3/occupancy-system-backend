@@ -7,6 +7,7 @@ from database.extensions import db
 from database.models.device_status_log import DeviceStatusLog
 from database.models.room import Room
 from database.models.room_device import RoomDevice
+from services.activity_log.logs import add_log
 from services.notification.notifications import add_notification
 
 
@@ -40,6 +41,16 @@ def reconcile_offline_devices(timeout_seconds, *, now=None):
             )
             db.session.add(status_log)
             db.session.flush()
+            add_log(
+                category="EVENT",
+                event_type="DEVICE_OFFLINE",
+                source_key=f"device_status:{status_log.device_status_id}",
+                room_id=device.room_id,
+                device_id=device.device_id,
+                resource_type="device_status_log",
+                resource_id=str(status_log.device_status_id),
+                details={"previous_status": "ONLINE", "reason": "HEARTBEAT_TIMEOUT"},
+            )
             add_notification(
                 notification_type="DEVICE_OFFLINE",
                 source_type="device_status_log",

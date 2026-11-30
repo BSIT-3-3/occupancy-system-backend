@@ -8,6 +8,7 @@ from api.security import admin_required
 from database.extensions import db, limiter
 from database.models.assistance_request import AssistanceRequest
 from database.models.room import Room
+from services.activity_log.logs import add_log
 from services.errors import ServiceError
 from services.notification.notifications import add_notification
 from services.security.device_auth import authenticate_device
@@ -107,6 +108,15 @@ def create_assistance_request():
 
         db.session.add(item)
         db.session.flush()
+        add_log(
+            category="EVENT",
+            event_type="ASSISTANCE_REQUESTED",
+            source_key=f"assistance:{item.assistance_request_id}",
+            room_id=room.room_id,
+            device_id=device.device_id,
+            resource_type="assistance_request",
+            resource_id=str(item.assistance_request_id),
+        )
         add_notification(
             notification_type="ASSISTANCE_REQUESTED",
             source_type="assistance_request",

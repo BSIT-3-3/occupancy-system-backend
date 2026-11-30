@@ -10,18 +10,21 @@ from api.emergency_notification.routes import (
 )
 from api.gateway.routes import gateway_bp
 from api.general.routes import general_bp
+from api.logs.routes import logs_bp
 from api.notifications.routes import notifications_bp
 from api.occupancy.routes import occupancy_bp
 from api.profiles.routes import profiles_bp
 from api.roles.routes import roles_bp
 from api.room_management.routes import room_management_bp
 from api.users.routes import users_bp
+from services.activity_log.request_logging import register_request_logging
 
 
 def register_blueprints(app):
     for blueprint in (
         general_bp,
         dashboard_bp,
+        logs_bp,
         notifications_bp,
         auth_bp,
         users_bp,
@@ -38,3 +41,4 @@ def register_blueprints(app):
         roles_bp,
     ):
         app.register_blueprint(blueprint)
+    register_request_logging(app)

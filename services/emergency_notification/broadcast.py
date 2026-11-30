@@ -10,6 +10,7 @@ from database.models.emergency_broadcast import (
 )
 from database.models.room import Room
 from database.models.room_device import RoomDevice
+from services.activity_log.logs import add_log
 from services.errors import InvalidReferenceError
 from services.notification.notifications import add_notification
 
@@ -71,6 +72,15 @@ def create_broadcast(
             )
             for room_id in unique_room_ids
         ]
+        add_log(
+            category="EVENT",
+            event_type="EMERGENCY_BROADCAST_CREATED",
+            source_key=f"broadcast:{broadcast.broadcast_id}",
+            actor_id=str(created_by),
+            resource_type="emergency_broadcast",
+            resource_id=str(broadcast.broadcast_id),
+            details={"target_room_ids": unique_room_ids},
+        )
         add_notification(
             notification_type="EMERGENCY_BROADCAST",
             source_type="emergency_broadcast",
@@ -110,6 +120,15 @@ def record_dispatch(*, broadcast_id, room_id, device_id=None):
             .values(delivery_status="DISPATCHED", dispatched_at=datetime.now(UTC))
         )
         if result.rowcount:
+            add_log(
+                category="COMMUNICATION",
+                event_type="BROADCAST_DISPATCHED",
+                source_key=f"broadcast_dispatch:{broadcast_id}:{room_id}",
+                room_id=room_id,
+                device_id=device_id,
+                resource_type="emergency_broadcast",
+                resource_id=str(broadcast_id),
+            )
             db.session.commit()
             return "DISPATCHED"
 
@@ -170,6 +189,15 @@ def record_failure(*, broadcast_id, room_id, reason, device_id=None):
             )
         ).scalar_one_or_none()
         if result.rowcount and target is not None:
+            add_log(
+                category="COMMUNICATION",
+                event_type="BROADCAST_DELIVERY_FAILED",
+                source_key=f"broadcast_failure:{target.target_id}",
+                room_id=target.room_id,
+                device_id=device_id,
+                resource_type="emergency_broadcast",
+                resource_id=str(broadcast_id),
+            )
             add_notification(
                 notification_type="GATEWAY_COMMAND_FAILED",
                 source_type="emergency_broadcast_target",
@@ -214,6 +242,15 @@ def record_acknowledgment(
             .values(delivery_status="ACKNOWLEDGED", acknowledged_at=datetime.now(UTC))
         )
         if result.rowcount:
+            add_log(
+                category="COMMUNICATION",
+                event_type="BROADCAST_ACKNOWLEDGED",
+                source_key=f"broadcast_ack:{broadcast_id}:{room_id}",
+                room_id=room_id,
+                device_id=device_id,
+                resource_type="emergency_broadcast",
+                resource_id=str(broadcast_id),
+            )
             db.session.commit()
 
         return db.session.execute(

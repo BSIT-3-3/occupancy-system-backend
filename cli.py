@@ -6,6 +6,7 @@ from werkzeug.security import generate_password_hash
 from database.extensions import db
 from database.models.role import Role
 from database.models.user import User
+from services.activity_log.logs import add_log
 from services.device.monitoring import reconcile_offline_devices
 from services.errors import ServiceError
 from services.security.device_keys import provision_device_key
@@ -35,14 +36,21 @@ def register_cli_commands(app):
                 db.session.add(role)
                 db.session.flush()
 
-            db.session.add(
-                User(
-                    username=username,
-                    password=generate_password_hash(password),
-                    full_name=username,
-                    role_id=role.role_id,
-                    status="ACTIVE",
-                )
+            user = User(
+                username=username,
+                password=generate_password_hash(password),
+                full_name=username,
+                role_id=role.role_id,
+                status="ACTIVE",
+            )
+            db.session.add(user)
+            db.session.flush()
+            add_log(
+                category="AUDIT",
+                event_type="ADMIN_BOOTSTRAPPED",
+                resource_type="user",
+                resource_id=str(user.user_id),
+                details={"source": "cli"},
             )
             db.session.commit()
         except click.ClickException:

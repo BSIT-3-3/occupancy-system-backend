@@ -5,6 +5,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from database.extensions import db
 from database.models.occupancy_event import OccupancyEvent
 from database.models.room import Room
+from services.activity_log.logs import add_log
 from services.errors import (
     AssociationError,
     InactiveRoomError,
@@ -38,6 +39,19 @@ def create_occupancy_event(data, credential):
         )
         db.session.add(event)
         db.session.flush()
+        add_log(
+            category="EVENT",
+            event_type="OCCUPANCY_RECORDED",
+            source_key=f"occupancy:{event.occupancy_event_id}",
+            room_id=room.room_id,
+            device_id=device.device_id,
+            resource_type="occupancy_event",
+            resource_id=str(event.occupancy_event_id),
+            details={
+                "event_type": event.event_type,
+                "occupancy_status": event.occupancy_status,
+            },
+        )
         if status_changed:
             add_notification(
                 notification_type="OCCUPANCY_CHANGED",
