@@ -1,3 +1,5 @@
+from sqlalchemy.orm import backref
+
 from database.extensions import db
 
 
@@ -29,7 +31,9 @@ class RoomDevice(db.Model):
 
     )
 
-    room = db.relationship("Room", backref="device", uselist=False)
+    room = db.relationship(
+        "Room", backref=backref("device", uselist=False), uselist=False
+    )
     status_history = db.relationship(
         "DeviceStatusLog",
         back_populates="device",

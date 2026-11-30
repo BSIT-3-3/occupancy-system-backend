@@ -11,7 +11,12 @@ ROUTE = "/api/admin/emergency-broadcasts"
 
 def _create_broadcast(client, room_ids):
     response = client.post(
-        ROUTE, json={"message_text": "Evacuate now", "target_room_ids": room_ids}
+        ROUTE,
+        json={
+            "message_text": "Evacuate now",
+            "confirmed": True,
+            "target_room_ids": room_ids,
+        },
     )
     assert response.status_code == 201
     return response.json["broadcast_id"]

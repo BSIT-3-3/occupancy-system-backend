@@ -21,12 +21,13 @@ The code has database backed room/device management, admin JWT sessions, device 
 
 | Endpoint / Feature | Status | Remarks |
 | ------------------ | ------ | ------- |
-| GET `/api/rooms` | Partially Implemented | Database backed list exists at `/rooms`; required path differs. `api/room_management/routes.py`, `services/room/room.py` |
-| GET `/api/rooms/{id}` | Partially Implemented | `/rooms/{id}` returns room and occupancy fields but no assigned device. `api/room_management/routes.py`, `database/models/room.py` |
-| POST `/api/rooms` | Partially Implemented | Validated creation and unique room number exist at `/rooms`. `api/room_management/routes.py`, `services/room/room.py` |
-| PATCH `/api/rooms/{id}` | Partially Implemented | Validated update exists at `/rooms/{id}`. `api/room_management/routes.py`, `services/room/room.py` |
-| PATCH `/api/rooms/{id}/status` | Partially Implemented | `is_active` can be patched at `/rooms/{id}`; no dedicated status route. `api/room_management/routes.py`, `services/room/room.py` |
-| PUT `/api/rooms/{id}/device` | Partially Implemented | Device registration and `/devices/{id}` update assign or reassign a device, with a one-device-per-room constraint; no specified room route. `api/device_management/routes.py`, `services/device/device.py`, `database/models/room_device.py` |
+| GET `/api/rooms` | Implemented | Admin-protected list; legacy `/rooms` alias remains. `api/room_management/routes.py`, `services/room/room.py` |
+| GET `/api/rooms/{id}` | Implemented | Admin-protected room detail includes current occupancy and assigned-device status; legacy `/rooms/{id}` alias remains. `api/room_management/routes.py`, `database/models/room.py` |
+| POST `/api/rooms` | Implemented | Validated admin-protected creation, unique room number, and initial AVAILABLE state; legacy `/rooms` alias remains. `api/room_management/routes.py`, `services/room/room.py` |
+| PUT/PATCH `/api/rooms/{id}` | Implemented | Validated admin-protected replacement and partial updates; deactivation also deactivates the assigned device. Legacy aliases remain. `api/room_management/routes.py`, `services/room/room.py` |
+| DELETE `/api/rooms/{id}` | Implemented | Soft-deactivates the room and assigned device while preserving room, occupancy, and assistance history. Legacy alias remains. `api/room_management/routes.py`, `services/room/room.py` |
+| PATCH `/api/rooms/{id}/status` | Implemented | Admin-protected `is_active` update; deactivation reuses the room service lifecycle behavior. `api/room_management/routes.py`, `services/room/room.py` |
+| PUT `/api/rooms/{id}/device` | Implemented | Admin-protected assignment/reassignment of an existing device; reuses device service checks for active rooms and one-device-per-room. `api/room_management/routes.py`, `services/device/device.py`, `database/models/room_device.py` |
 
 ## Devices
 
@@ -63,13 +64,13 @@ The code has database backed room/device management, admin JWT sessions, device 
 
 | Endpoint / Feature | Status | Remarks |
 | ------------------ | ------ | ------- |
-| POST `/api/emergencies` | Partially Implemented | Admin protected `/api/admin/emergency-broadcasts` validates target rooms and stores PENDING records; no command dispatch. `api/emergency_notification/routes.py`, `services/emergency_notification/broadcast.py` |
-| GET `/api/emergencies` | Not Implemented | No emergency list/history query route. `api/emergency_notification/routes.py` |
-| GET `/api/emergencies/{id}` | Not Implemented | No detail/recipient lookup route; targets are only returned on creation. `api/emergency_notification/routes.py` |
+| POST `/api/emergencies` | Implemented | Admin protected; requires explicit confirmation and accepts selected room and device IDs. Also available at `/api/admin/emergency-broadcasts`. `api/emergency_notification/routes.py`, `services/emergency_notification/broadcast.py` |
+| GET `/api/emergencies` | Implemented | Admin protected broadcast history with target status. `api/emergency_notification/routes.py` |
+| GET `/api/emergencies/{id}` | Implemented | Admin protected broadcast detail and per-room delivery/failure state. `api/emergency_notification/routes.py` |
 | POST `/api/emergencies/{id}/acknowledgments` (clarify) | Needs Clarification | Provisional device authenticated gateway acknowledgment exists at `/api/gateway/emergency-broadcasts/{id}/acknowledgments`; sender/meaning and required path await decision. `api/emergency_notification/routes.py`, `docs/proposed-gateway-broadcast-contract.md` |
 | PATCH `/api/emergencies/{id}/cancel` | Not Implemented | No cancellation route or canceled state. `api/emergency_notification/routes.py`, `database/models/emergency_broadcast.py` |
-| GET `/api/gateway/commands` | Not Implemented | No pending command feed; only a proposed contract is documented. `docs/proposed-gateway-broadcast-contract.md`, `api/emergency_notification/routes.py` |
-| POST `/api/gateway/commands/{id}/result` | Not Implemented | Dispatch state helper exists, but no result reporting route or command execution handler. `services/emergency_notification/broadcast.py`, `docs/proposed-gateway-broadcast-contract.md` |
+| Gateway pending commands | Implemented | Per-device authenticated pending feed at `/api/gateway/devices/{device_id}/emergency-broadcasts/pending`. `api/emergency_notification/routes.py` |
+| Gateway dispatch and failure result | Implemented | Per-device authenticated dispatch and failure-result routes update only the target room. `api/emergency_notification/routes.py`, `services/emergency_notification/broadcast.py` |
 
 ## Gateway communication
 

@@ -216,3 +216,131 @@ def test_patching_room_inactive_deactivates_its_assigned_device(client, app):
         assert device is not None
         assert device.room_id == room_id
         assert device.registration_status == "DEACTIVATED"
+
+
+def test_api_prefixed_room_crud_routes_are_available(client):
+    created = client.post("/api/rooms", json=_room_payload("301", "Room 301"))
+
+    assert created.status_code == 201
+    room_id = created.json["room_id"]
+    assert client.get("/api/rooms").status_code == 200
+    detail = client.get(f"/api/rooms/{room_id}").json
+    assert detail["room_number"] == "301"
+    assert detail["device"] is None
+
+    updated = client.patch(
+        f"/api/rooms/{room_id}", json={"room_name": "Updated Room 301"}
+    )
+    assert updated.status_code == 200
+    assert updated.json["room_name"] == "Updated Room 301"
+
+    deleted = client.delete(f"/api/rooms/{room_id}")
+    assert deleted.status_code == 200
+    assert client.get(f"/api/rooms/{room_id}").json["is_active"] is False
+
+
+def test_room_status_endpoint_validates_and_deactivates_assigned_device(client, app):
+    created = client.post("/api/rooms", json=_room_payload("401", "Room 401"))
+    room_id = created.json["room_id"]
+    registered = client.post(
+        "/devices",
+        json={
+            "device_id": "DEV401",
+            "device_code": "ESP32-401",
+            "room_id": room_id,
+        },
+    )
+    assert registered.status_code == 201
+
+    invalid = client.patch(
+        f"/api/rooms/{room_id}/status", json={"is_active": "false"}
+    )
+    assert invalid.status_code == 400
+
+    updated = client.patch(f"/api/rooms/{room_id}/status", json={"is_active": False})
+    assert updated.status_code == 200
+    assert updated.json["is_active"] is False
+
+    with app.app_context():
+        assert db.session.get(RoomDevice, "DEV401").registration_status == "DEACTIVATED"
+
+    missing = client.patch("/api/rooms/999/status", json={"is_active": True})
+    assert missing.status_code == 404
+
+
+def test_room_device_assignment_endpoint_reuses_device_assignment_rules(client, app):
+    first_room = client.post("/api/rooms", json=_room_payload("501", "Room 501"))
+    second_room = client.post("/api/rooms", json=_room_payload("502", "Room 502"))
+    device = client.post(
+        "/devices",
+        json={
+            "device_id": "DEV501",
+            "device_code": "ESP32-501",
+            "room_id": first_room.json["room_id"],
+        },
+    )
+    assert device.status_code == 201
+
+    assigned = client.put(
+        f"/api/rooms/{second_room.json['room_id']}/device",
+        json={"device_id": "DEV501"},
+    )
+    assert assigned.status_code == 200
+    assert assigned.json["device"]["room_id"] == second_room.json["room_id"]
+    assert assigned.json["room"]["device"]["device_id"] == "DEV501"
+
+    room_detail = client.get(f"/api/rooms/{second_room.json['room_id']}")
+    assert room_detail.json["device"]["device_id"] == "DEV501"
+
+    with app.app_context():
+        assert (
+            db.session.get(RoomDevice, "DEV501").room_id
+            == second_room.json["room_id"]
+        )
+
+    second_device = client.post(
+        "/devices",
+        json={
+            "device_id": "DEV502",
+            "device_code": "ESP32-502",
+            "room_id": first_room.json["room_id"],
+        },
+    )
+    assert second_device.status_code == 201
+    occupied_room = client.put(
+        f"/api/rooms/{second_room.json['room_id']}/device",
+        json={"device_id": "DEV502"},
+    )
+    assert occupied_room.status_code == 409
+
+    malformed = client.put(
+        f"/api/rooms/{second_room.json['room_id']}/device",
+        json={"device_id": "DEV501", "room_id": first_room.json["room_id"]},
+    )
+    assert malformed.status_code == 400
+
+    inactive_room = client.post(
+        "/api/rooms",
+        json={"room_number": "503", "room_name": "Inactive", "is_active": False},
+    )
+    conflict = client.put(
+        f"/api/rooms/{inactive_room.json['room_id']}/device",
+        json={"device_id": "DEV501"},
+    )
+    assert conflict.status_code == 409
+
+
+def test_api_room_management_routes_require_admin(unauthenticated_client):
+    assert unauthenticated_client.get("/api/rooms").status_code == 401
+    assert (
+        unauthenticated_client.patch(
+            "/api/rooms/1/status", json={"is_active": False}
+        ).status_code
+        == 401
+    )
+    assert (
+        unauthenticated_client.put(
+            "/api/rooms/1/device", json={"device_id": "DEV001"}
+        ).status_code
+        == 401
+    )

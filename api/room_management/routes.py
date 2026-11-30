@@ -13,6 +13,7 @@ from api.responses import (
 )
 from api.security import admin_required
 from database.extensions import limiter
+from services.device import device as device_service
 from services.errors import ServiceError
 from services.room import room as room_service
 from services.security.rate_limits import READ, WRITE
@@ -52,6 +53,7 @@ def _validate_room_payload(*, required_fields=()):
     return data, None
 
 
+@room_management_bp.get("/api/rooms")
 @room_management_bp.get("/rooms")
 @limiter.limit(READ)
 @admin_required
@@ -99,6 +101,7 @@ def get_rooms():
         return database_error_response("room.list", error)
 
 
+@room_management_bp.get("/api/rooms/<int:room_id>")
 @room_management_bp.get("/rooms/<int:room_id>")
 @limiter.limit(READ)
 @admin_required
@@ -133,6 +136,7 @@ def get_room(room_id):
         return database_error_response("room.get", error)
 
 
+@room_management_bp.post("/api/rooms")
 @room_management_bp.post("/rooms")
 @limiter.limit(WRITE)
 @admin_required
@@ -223,6 +227,7 @@ def _update_room(room_id, *, partial):
     return success_response(room.to_dict())
 
 
+@room_management_bp.put("/api/rooms/<int:room_id>")
 @room_management_bp.put("/rooms/<int:room_id>")
 @limiter.limit(WRITE)
 @admin_required
@@ -268,6 +273,7 @@ def replace_room(room_id):
     return _update_room(room_id, partial=False)
 
 
+@room_management_bp.patch("/api/rooms/<int:room_id>")
 @room_management_bp.patch("/rooms/<int:room_id>")
 @limiter.limit(WRITE)
 @admin_required
@@ -312,6 +318,143 @@ def patch_room(room_id):
     return _update_room(room_id, partial=True)
 
 
+@room_management_bp.patch("/api/rooms/<int:room_id>/status")
+@limiter.limit(WRITE)
+@admin_required
+def update_room_status(room_id):
+    """Update whether a room is active.
+    ---
+    tags:
+      - Room Management
+    security:
+      - Bearer: []
+    consumes:
+      - application/json
+    parameters:
+      - in: path
+        name: room_id
+        type: integer
+        required: true
+      - in: body
+        name: body
+        required: true
+        schema:
+          type: object
+          required: [is_active]
+          properties:
+            is_active:
+              type: boolean
+    responses:
+      200:
+        description: Room status updated
+      400:
+        description: Invalid input
+      401:
+        description: Authentication required
+      403:
+        description: Administrator access required
+      404:
+        description: Room not found
+    """
+    data, error = validate_json_request(("is_active",))
+    if error:
+        return error
+
+    unsupported = set(data) - {"is_active"}
+    if unsupported:
+        return error_response("Unsupported fields", 400, fields=sorted(unsupported))
+    if not isinstance(data["is_active"], bool):
+        return error_response("is_active must be a boolean", 400)
+
+    try:
+        room = room_service.get_room(room_id)
+        if room is None:
+            return error_response("Room not found", 404)
+        room = room_service.update_room(room, {"is_active": data["is_active"]})
+        return success_response(room.to_dict())
+    except ServiceError as error:
+        return service_error_response(error)
+    except SQLAlchemyError as error:
+        return database_error_response("room.status.update", error)
+
+
+@room_management_bp.put("/api/rooms/<int:room_id>/device")
+@limiter.limit(WRITE)
+@admin_required
+def assign_room_device(room_id):
+    """Assign an existing device to a room, preserving one device per room.
+    ---
+    tags:
+      - Room Management
+    security:
+      - Bearer: []
+    consumes:
+      - application/json
+    parameters:
+      - in: path
+        name: room_id
+        type: integer
+        required: true
+      - in: body
+        name: body
+        required: true
+        schema:
+          type: object
+          required: [device_id]
+          properties:
+            device_id:
+              type: string
+              maxLength: 20
+    responses:
+      200:
+        description: Device assigned to the room
+      400:
+        description: Invalid input
+      401:
+        description: Authentication required
+      403:
+        description: Administrator access required
+      404:
+        description: Room or device not found
+      409:
+        description: Room is inactive or already has a device assigned
+    """
+    data, error = validate_json_request(("device_id",))
+    if error:
+        return error
+
+    unsupported = set(data) - {"device_id"}
+    if unsupported:
+        return error_response("Unsupported fields", 400, fields=sorted(unsupported))
+    device_id, error = validate_string_field(data, "device_id")
+    if error:
+        return error
+    if len(device_id) > 20:
+        return error_response("device_id must not exceed 20 characters", 400)
+
+    try:
+        room = room_service.get_room(room_id)
+        if room is None:
+            return error_response("Room not found", 404)
+
+        device = device_service.get_device(device_id)
+        if device is None:
+            return error_response("Device not found", 404)
+
+        device = device_service.update_device(device, {"room_id": room.room_id})
+        room.device = device
+        return success_response({"room": room.to_dict(), "device": device.to_dict()})
+    except ServiceError as error:
+        return service_error_response(error)
+    except IntegrityError as error:
+        return database_error_response(
+            "room.device.assign", error, conflict_message="Room already has a device assigned"
+        )
+    except SQLAlchemyError as error:
+        return database_error_response("room.device.assign", error)
+
+
+@room_management_bp.delete("/api/rooms/<int:room_id>")
 @room_management_bp.delete("/rooms/<int:room_id>")
 @limiter.limit(WRITE)
 @admin_required

@@ -34,7 +34,11 @@ def test_admin_creates_broadcast_with_two_pending_targets(app, client):
 
     response = client.post(
         ROUTE,
-        json={"message_text": "  Evacuate now  ", "target_room_ids": room_ids},
+        json={
+            "message_text": "  Evacuate now  ",
+            "confirmed": True,
+            "target_room_ids": room_ids,
+        },
         headers={"X-Admin-User-ID": "999"},
     )
 
@@ -88,7 +92,11 @@ def test_non_admin_and_unauthenticated_callers_cannot_create(
         )
         db.session.commit()
 
-    payload = {"message_text": "Evacuate now", "target_room_ids": room_ids}
+    payload = {
+        "message_text": "Evacuate now",
+        "confirmed": True,
+        "target_room_ids": room_ids,
+    }
     missing = unauthenticated_client.post(ROUTE, json=payload)
     non_admin = unauthenticated_client.post(
         ROUTE, json=payload, headers={"Authorization": f"Bearer {token}"}
@@ -106,11 +114,11 @@ def test_non_admin_and_unauthenticated_callers_cannot_create(
 @pytest.mark.parametrize(
     "payload",
     [
-        {"message_text": "  ", "target_room_ids": [1]},
-        {"message_text": "Alert", "target_room_ids": []},
-        {"message_text": "Alert", "target_room_ids": "1"},
-        {"message_text": "Alert", "target_room_ids": [True]},
-        {"message_text": "Alert", "target_room_ids": [1, 999]},
+        {"message_text": "  ", "confirmed": True, "target_room_ids": [1]},
+        {"message_text": "Alert", "confirmed": True, "target_room_ids": []},
+        {"message_text": "Alert", "confirmed": True, "target_room_ids": "1"},
+        {"message_text": "Alert", "confirmed": True, "target_room_ids": [True]},
+        {"message_text": "Alert", "confirmed": True, "target_room_ids": [1, 999]},
     ],
 )
 def test_invalid_creation_does_not_persist_partial_records(app, client, payload):
@@ -129,7 +137,8 @@ def test_database_rejects_duplicate_targets_and_invalid_status(app, client):
     with app.app_context():
         room_ids = _add_rooms()
     created = client.post(
-        ROUTE, json={"message_text": "Alert", "target_room_ids": room_ids}
+        ROUTE,
+        json={"message_text": "Alert", "confirmed": True, "target_room_ids": room_ids},
     )
     assert created.status_code == 201
 
@@ -165,7 +174,12 @@ def test_target_insert_failure_rolls_back_broadcast(app, client):
     event.listen(EmergencyBroadcastTarget, "before_insert", fail_target_insert)
     try:
         response = client.post(
-            ROUTE, json={"message_text": "Alert", "target_room_ids": room_ids}
+            ROUTE,
+            json={
+                "message_text": "Alert",
+                "confirmed": True,
+                "target_room_ids": room_ids,
+            },
         )
     finally:
         event.remove(EmergencyBroadcastTarget, "before_insert", fail_target_insert)
@@ -188,7 +202,11 @@ def test_duplicate_room_ids_are_saved_once_without_device_or_occupancy_rule(
 
     response = client.post(
         ROUTE,
-        json={"message_text": "Alert", "target_room_ids": [room_ids[0], *room_ids]},
+        json={
+            "message_text": "Alert",
+            "confirmed": True,
+            "target_room_ids": [room_ids[0], *room_ids],
+        },
     )
     assert response.status_code == 201
     assert [target["room_id"] for target in response.json["targets"]] == room_ids
@@ -203,7 +221,8 @@ def test_inactive_room_is_rejected_without_partial_records(app, client):
         db.session.commit()
 
     response = client.post(
-        ROUTE, json={"message_text": "Alert", "target_room_ids": room_ids}
+        ROUTE,
+        json={"message_text": "Alert", "confirmed": True, "target_room_ids": room_ids},
     )
     assert response.status_code == 400
     assert response.json["invalid_room_ids"] == [room_ids[1]]
