@@ -76,12 +76,12 @@ The code has database backed room/device management, admin JWT sessions, device 
 
 | Endpoint / Feature | Status | Remarks |
 | ------------------ | ------ | ------- |
-| Receive occupancy messages | Implemented | `/api/gateway/messages` validates a registered device key, stores the event, and updates its assigned active room. `api/gateway/routes.py`, `services/security/device_auth.py` |
+| Receive occupancy messages | Implemented | `/api/gateway/messages` validates the device key and payload, processes exact retries once, rejects stale room updates, and refreshes device communication status. `api/gateway/routes.py`, `services/gateway/messages.py` |
 | Receive assistance messages | Partially Implemented | Authenticated `/assistance-requests` accepts forwarded device requests, but the gateway message endpoint has no assistance message type. `api/gateway/routes.py`, `api/assistance/routes.py` |
-| Receive device status messages | Partially Implemented | Authenticated heartbeat handles status indirectly, but not the specified gateway status route/message. `api/device_monitoring/routes.py`, `services/device/heartbeat.py` |
-| Send emergency commands | Not Implemented | Broadcast targets are persisted, with no gateway pending feed or push delivery. `services/emergency_notification/broadcast.py`, `api/emergency_notification/routes.py` |
-| Incoming message validation | Partially Implemented | Device keys and key fields are checked; gateway identity is descriptive only and message-type rules are not fully defined. `api/occupancy/routes.py`, `api/device_monitoring/routes.py`, `api/gateway/routes.py` |
-| Communication error handling | Partially Implemented | Database failures return errors; no persistent gateway/LoRa failure records. `api/gateway/routes.py`, `api/responses.py` |
+| Receive device status messages | Implemented for Room Nodes | Authenticated `POST /api/gateway/devices/{device_id}/heartbeat` reuses the existing heartbeat service and offline reconciliation. Separate Gateway health is not modeled. `api/gateway/routes.py`, `services/device/heartbeat.py` |
+| Send emergency commands | Implemented as polling | Authenticated per-device pending feed, dispatch, failure-result, and acknowledgment routes are available. Gateway firmware must poll and transmit over LoRa. `api/emergency_notification/routes.py` |
+| Incoming message validation | Implemented for occupancy | Required fields, types, lengths, status, timezone-aware timestamp, and unsupported fields are checked. `gateway_id` is descriptive, not authenticated. `api/gateway/routes.py` |
+| Communication error handling | Partially Implemented | Database failures return safe errors; Gateway command failures can be reported per target. No persistent Gateway connection or LoRa failure log exists. `api/gateway/routes.py`, `api/emergency_notification/routes.py` |
 | Message acknowledgment (clarify) | Needs Clarification | HTTP success responses and emergency receipt acknowledgment exist; the general message acknowledgment contract is undefined. `api/gateway/routes.py`, `api/emergency_notification/routes.py` |
 | Retry mechanism (clarify) | Needs Clarification | No backend retry workflow; retry ownership and rules are unspecified. `docs/device-authentication-and-heartbeat.md`, `docs/proposed-gateway-broadcast-contract.md` |
 

@@ -19,7 +19,7 @@ from services.emergency_notification.broadcast import (
     record_dispatch,
     record_failure,
 )
-from services.errors import ServiceError
+from services.errors import InactiveDeviceError, ServiceError
 from services.security.device_auth import authenticate_device
 from services.security.rate_limits import DEVICE, READ, WRITE, device_key_func
 
@@ -184,7 +184,10 @@ def get_emergency_broadcast(broadcast_id):
 
 
 def _gateway_device(device_id):
-    return authenticate_device(device_id, request.headers.get("X-Device-Key"))
+    device = authenticate_device(device_id, request.headers.get("X-Device-Key"))
+    if device.room is None or not device.room.is_active:
+        raise InactiveDeviceError("Device is not registered to an active room")
+    return device
 
 
 @emergency_broadcast_gateway_bp.get("/devices/<device_id>/emergency-broadcasts/pending")
@@ -218,6 +221,8 @@ def get_pending_broadcasts(device_id):
 )
 @limiter.limit(DEVICE, key_func=device_key_func)
 def report_broadcast_dispatch(device_id, broadcast_id):
+    if request.content_length:
+        return error_response("Dispatch report must not include a request body", 400)
     try:
         device = _gateway_device(device_id)
         status = record_dispatch(
@@ -340,9 +345,7 @@ def acknowledge_emergency_broadcast(broadcast_id):
         return error_response("device_id must not exceed 20 characters", 400)
 
     try:
-        device = authenticate_device(
-            device_id, request.headers.get("X-Device-Key"), lock=True
-        )
+        device = _gateway_device(device_id)
         target = record_acknowledgment(
             broadcast_id=broadcast_id,
             room_id=device.room_id,
