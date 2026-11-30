@@ -4,7 +4,7 @@
 
 This is a source review of the supplied checklist, updated after the authentication and startup fixes. `create_app()` now returns the Flask app, and blueprints are registered once in `api/__init__.py`. The test suite passes. Statuses still mark routes as **Partially Implemented** where their paths or behavior differ from the supplied contract. Many management routes use `/rooms` or `/devices`, rather than the required `/api/...` paths.
 
-The code has database backed room/device management, admin JWT sessions, device key checks, heartbeats, occupancy event handling, assistance workflows, and emergency broadcast records. The dashboard, notification, log, and report modules are largely absent.
+The code has database backed room/device management, admin JWT sessions, device key checks, heartbeats, occupancy event handling, assistance workflows, emergency broadcast records, dashboard summaries, and administrator notification history. The log and report modules are largely absent.
 
 ## Authentication and accounts
 
@@ -102,13 +102,13 @@ The code has database backed room/device management, admin JWT sessions, device 
 
 | Endpoint / Feature | Status | Remarks |
 | ------------------ | ------ | ------- |
-| GET `/api/notifications` | Not Implemented | No notification model or route. `database/models/`, `api/` |
-| Occupancy notifications | Not Implemented | Occupancy persistence does not create administrator notifications. `services/occupancy/events.py` |
-| Assistance notifications | Not Implemented | Assistance persistence does not create administrator notifications. `api/assistance/routes.py` |
-| Emergency notifications | Not Implemented | Broadcast records target rooms, with no administrator notification history. `services/emergency_notification/broadcast.py` |
-| Device notifications | Not Implemented | Status transitions are logged, but no administrator notification is generated. `services/device/heartbeat.py`, `services/device/monitoring.py` |
-| Timely notification delivery | Not Implemented | No push, stream, or polling notification API. `api/` |
-| Read/unread notification management (clarify) | Needs Clarification | Need for individual read state is undecided; no notification store exists. `database/models/` |
+| GET `/api/notifications` | Implemented | Admin-protected recent history and `after_id` cursor polling with validated `limit`. `api/notifications/routes.py`, `database/models/notification.py` |
+| Occupancy notifications | Implemented | Direct and Gateway occupancy writes notify administrators when a room's status changes. `services/occupancy/events.py`, `services/gateway/messages.py` |
+| Assistance notifications | Implemented | A new Room Node assistance request creates a notification in the same transaction. `api/assistance/routes.py` |
+| Emergency notifications | Implemented | Broadcast creation and first reported delivery failure create notifications. `services/emergency_notification/broadcast.py` |
+| Device notifications | Implemented | ONLINE/OFFLINE transitions create notifications; repeated heartbeats do not. `services/device/heartbeat.py`, `services/device/monitoring.py`, `services/gateway/messages.py` |
+| Timely notification delivery | Implemented as polling | The desktop can poll `GET /api/notifications?after_id=...`; client UI is outside this repository. `api/notifications/routes.py` |
+| Read/unread notification management (clarify) | Needs Clarification | Whether read state is shared or per administrator is undecided; cursor polling supports delivery without read state. `database/models/notification.py` |
 
 ## Logs
 
@@ -143,5 +143,5 @@ The code has database backed room/device management, admin JWT sessions, device 
 1. Align remaining required `/api/...` paths and settle whether the Gateway needs its own identity beyond per-device keys.
 2. Complete gateway assistance message routing and add emergency command delivery/results.
 3. Add emergency history/detail/cancellation and the required dashboard aggregates.
-4. Add notification delivery/history and event, communication, system, and audit logs; build reports from those records.
+4. Add event, communication, system, and audit logs and build reports from those records.
 5. Resolve checklist items marked for clarification, then add optional firmware, export, and health routes if selected.

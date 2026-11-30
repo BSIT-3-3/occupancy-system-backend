@@ -10,6 +10,7 @@ from services.errors import (
     InactiveRoomError,
     NotFoundError,
 )
+from services.notification.notifications import add_notification
 from services.security.device_auth import authenticate_device
 
 
@@ -26,6 +27,7 @@ def create_occupancy_event(data, credential):
             raise InactiveRoomError("Room is inactive")
 
         now = datetime.now(UTC)
+        status_changed = room.occupancy_status != data["occupancy_status"]
         room.occupancy_status = data["occupancy_status"]
         room.last_occupancy_update = now
         event = OccupancyEvent(
@@ -35,6 +37,15 @@ def create_occupancy_event(data, credential):
             occupancy_status=data["occupancy_status"],
         )
         db.session.add(event)
+        db.session.flush()
+        if status_changed:
+            add_notification(
+                notification_type="OCCUPANCY_CHANGED",
+                source_type="occupancy_event",
+                source_id=event.occupancy_event_id,
+                room_id=room.room_id,
+                message=f"Room {room.room_number} is now {room.occupancy_status}",
+            )
         db.session.commit()
         return event
     except SQLAlchemyError:

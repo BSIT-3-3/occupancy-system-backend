@@ -9,6 +9,7 @@ from database.extensions import db, limiter
 from database.models.assistance_request import AssistanceRequest
 from database.models.room import Room
 from services.errors import ServiceError
+from services.notification.notifications import add_notification
 from services.security.device_auth import authenticate_device
 from services.security.rate_limits import ASSISTANCE, READ, WRITE
 
@@ -105,6 +106,14 @@ def create_assistance_request():
         )
 
         db.session.add(item)
+        db.session.flush()
+        add_notification(
+            notification_type="ASSISTANCE_REQUESTED",
+            source_type="assistance_request",
+            source_id=item.assistance_request_id,
+            room_id=room.room_id,
+            message=f"Assistance requested in room {room.room_number}",
+        )
         db.session.commit()
 
         return jsonify(request_to_dict(item)), 201

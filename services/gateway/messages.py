@@ -6,6 +6,7 @@ from database.extensions import db
 from database.models.device_status_log import DeviceStatusLog
 from database.models.occupancy_event import OccupancyEvent
 from services.errors import ConflictError, InactiveRoomError, NotFoundError
+from services.notification.notifications import add_notification
 from services.security.device_auth import authenticate_device
 
 
@@ -44,17 +45,25 @@ def record_gateway_occupancy(data, credential):
         device.last_communication_at = now
         if previous_status != "ONLINE":
             device.current_status = "ONLINE"
-            db.session.add(
-                DeviceStatusLog(
-                    device_id=device.device_id,
-                    previous_status=previous_status,
-                    new_status="ONLINE",
-                    changed_at=now,
-                    reason="GATEWAY_MESSAGE",
-                )
+            status_log = DeviceStatusLog(
+                device_id=device.device_id,
+                previous_status=previous_status,
+                new_status="ONLINE",
+                changed_at=now,
+                reason="GATEWAY_MESSAGE",
+            )
+            db.session.add(status_log)
+            db.session.flush()
+            add_notification(
+                notification_type="DEVICE_ONLINE",
+                source_type="device_status_log",
+                source_id=status_log.device_status_id,
+                room_id=room.room_id,
+                message=f"Device {device.device_id} is online",
             )
 
         if existing is None:
+            status_changed = room.occupancy_status != data["occupancy_status"]
             room.occupancy_status = data["occupancy_status"]
             room.last_occupancy_update = occurred_at
             existing = OccupancyEvent(
@@ -65,6 +74,15 @@ def record_gateway_occupancy(data, credential):
                 occurred_at=occurred_at,
             )
             db.session.add(existing)
+            db.session.flush()
+            if status_changed:
+                add_notification(
+                    notification_type="OCCUPANCY_CHANGED",
+                    source_type="occupancy_event",
+                    source_id=existing.occupancy_event_id,
+                    room_id=room.room_id,
+                    message=f"Room {room.room_number} is now {room.occupancy_status}",
+                )
         db.session.commit()
         return existing, is_duplicate
     except SQLAlchemyError:
