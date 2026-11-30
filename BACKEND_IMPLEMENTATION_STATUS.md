@@ -89,12 +89,12 @@ The code has database backed room/device management, admin JWT sessions, device 
 
 | Endpoint / Feature | Status | Remarks |
 | ------------------ | ------ | ------- |
-| GET `/api/dashboard/summary` (optional route) | Not Implemented | No aggregate route; device counts alone are available under `/api/device-monitoring/summary`. `api/device_monitoring/routes.py` |
-| Total room count | Not Implemented | No dashboard count query. `services/room/room.py` |
-| Available room count | Not Implemented | No dashboard count query. `services/room/room.py` |
-| Occupied room count | Not Implemented | No dashboard count query. `services/room/room.py` |
-| Active assistance count | Not Implemented | No dashboard count query. `api/assistance/routes.py` |
-| Active emergency count | Not Implemented | No dashboard count query. `api/emergency_notification/routes.py` |
+| GET `/api/dashboard/summary` | Implemented | Admin-protected current snapshot of rooms, counts, assistance, emergency delivery, and device connectivity. `api/dashboard/routes.py`, `services/dashboard/summary.py` |
+| Total room count | Implemented | Counts all room records; inactive rooms are counted separately. `services/dashboard/summary.py` |
+| Available room count | Implemented | Counts active rooms with current AVAILABLE occupancy. `services/dashboard/summary.py` |
+| Occupied room count | Implemented | Counts active rooms with current OCCUPIED occupancy. `services/dashboard/summary.py` |
+| Active assistance count | Implemented | Counts PENDING and ACKNOWLEDGED requests. `services/dashboard/summary.py` |
+| Active emergency count | Implemented for delivery | Counts broadcasts with at least one PENDING or DISPATCHED target; emergency resolution is not modeled. `services/dashboard/summary.py` |
 | Online device count | Partially Implemented | Query exists in device monitoring summary; offline timeout depends on scheduled CLI reconciliation. `services/device/monitoring.py`, `api/device_monitoring/routes.py`, `cli.py` |
 | Offline device count | Partially Implemented | Same summary query and scheduling limitation. `services/device/monitoring.py`, `api/device_monitoring/routes.py`, `cli.py` |
 

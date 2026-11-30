@@ -1,5 +1,6 @@
 from api.assistance.routes import assistance_bp
 from api.authentication.routes import auth_bp
+from api.dashboard.routes import dashboard_bp
 from api.device_management.routes import device_management_bp
 from api.device_monitoring.routes import device_monitoring_bp
 from api.emergency_notification.routes import (
@@ -19,6 +20,7 @@ from api.users.routes import users_bp
 def register_blueprints(app):
     for blueprint in (
         general_bp,
+        dashboard_bp,
         auth_bp,
         users_bp,
         profiles_bp,
