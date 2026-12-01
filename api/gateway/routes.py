@@ -1,139 +1,190 @@
-from datetime import datetime
+from datetime import UTC, datetime
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, request
 from sqlalchemy.exc import SQLAlchemyError
 
-from database.extensions import db
-from database.models.occupancy_event import OccupancyEvent
-from database.models.room_device import RoomDevice
+from api.responses import (
+    database_error_response,
+    error_response,
+    service_error_response,
+    success_response,
+)
+from database.extensions import limiter
+from services.device.heartbeat import record_heartbeat
+from services.errors import ServiceError
+from services.gateway.messages import record_gateway_occupancy
+from services.security.rate_limits import DEVICE, device_key_func
 
 gateway_bp = Blueprint("gateway", __name__, url_prefix="/api/gateway")
 
 
 @gateway_bp.post("/messages")
+@limiter.limit(DEVICE, key_func=device_key_func)
 def receive_gateway_message():
+    """Accept a forwarded occupancy event for an authenticated Room Node.
+    ---
+    tags:
+      - Gateway
+    consumes:
+      - application/json
+    parameters:
+      - in: header
+        name: X-Device-Key
+        type: string
+        required: true
+      - in: body
+        name: body
+        required: true
+        schema:
+          type: object
+          required: [gateway_id, device_id, event_type, occupancy_status, timestamp]
+          properties:
+            gateway_id:
+              type: string
+            device_id:
+              type: string
+            event_type:
+              type: string
+            occupancy_status:
+              type: string
+              enum: [AVAILABLE, OCCUPIED]
+            timestamp:
+              type: string
+              format: date-time
+    responses:
+      201:
+        description: Occupancy event stored and room status updated
+      200:
+        description: Exact duplicate already processed
+      400:
+        description: Invalid request
+      401:
+        description: Invalid device credentials
+      403:
+        description: Device or room inactive
+      409:
+        description: Stale occupancy message
+    """
     if not request.is_json:
-        return jsonify({"error": "Request must use JSON format"}), 400
-
+        return error_response("Request must use JSON format", 400)
     data = request.get_json(silent=True)
-
     if not isinstance(data, dict):
-        return jsonify({"error": "Invalid JSON request body"}), 400
+        return error_response("Invalid JSON request body", 400)
 
-    required_fields = [
+    required = (
         "gateway_id",
         "device_id",
         "event_type",
         "occupancy_status",
         "timestamp",
-    ]
-
-    missing_fields = [
+    )
+    missing = [
         field
-        for field in required_fields
-        if field not in data or data[field] is None or data[field] == ""
+        for field in required
+        if not isinstance(data.get(field), str) or not data[field].strip()
     ]
+    if missing:
+        return error_response("Missing required fields", 400, fields=missing)
+    unsupported = set(data) - set(required)
+    if unsupported:
+        return error_response("Unsupported fields", 400, fields=sorted(unsupported))
 
-    if missing_fields:
-        return jsonify(
-            {"error": "Missing required fields", "fields": missing_fields}
-        ), 400
-
-    gateway_id = data["gateway_id"]
-    device_id = data["device_id"]
-    event_type = data["event_type"]
-    occupancy_status = data["occupancy_status"]
-    timestamp = data["timestamp"]
-
-    if not isinstance(gateway_id, str) or not gateway_id.strip():
-        return jsonify({"error": "Invalid gateway_id"}), 400
-
-    if not isinstance(device_id, str) or not device_id.strip():
-        return jsonify({"error": "Invalid device_id"}), 400
-
-    if not isinstance(event_type, str) or not event_type.strip():
-        return jsonify({"error": "Invalid event_type"}), 400
-
-    if not isinstance(occupancy_status, str):
-        return jsonify({"error": "occupancy_status must be a string"}), 400
-
-    occupancy_status = occupancy_status.strip().upper()
-
-    if occupancy_status not in {"AVAILABLE", "OCCUPIED"}:
-        return jsonify(
-            {
-                "error": "Invalid occupancy_status",
-                "allowed_values": ["AVAILABLE", "OCCUPIED"],
-            }
-        ), 400
-
-    if not isinstance(timestamp, str):
-        return jsonify({"error": "timestamp must be an ISO 8601 string"}), 400
-
+    for field, max_length in (
+        ("gateway_id", 50),
+        ("device_id", 20),
+        ("event_type", 30),
+    ):
+        data[field] = data[field].strip()
+        if len(data[field]) > max_length:
+            return error_response(
+                f"{field} must not exceed {max_length} characters", 400
+            )
+    status = data["occupancy_status"].strip().upper()
+    if status not in {"AVAILABLE", "OCCUPIED"}:
+        return error_response(
+            "Invalid occupancy_status", 400, allowed_values=["AVAILABLE", "OCCUPIED"]
+        )
     try:
-        occurred_at = datetime.fromisoformat(timestamp.strip())
-
+        occurred_at = datetime.fromisoformat(data["timestamp"].strip())
         if occurred_at.tzinfo is None:
-            raise ValueError("Timezone information is required")
-
+            raise ValueError("timezone required")
     except ValueError:
-        return jsonify(
-            {"error": "Invalid timestamp. Use ISO 8601 format with timezone."}
-        ), 400
-
-    gateway_id = gateway_id.strip()
-    device_id = device_id.strip()
-
-    try:
-        device = db.session.get(RoomDevice, device_id)
-
-        if device is None:
-            return jsonify(
-                {"error": "Room device not found", "device_id": device_id}
-            ), 404
-
-        if device.registration_status != "ACTIVE":
-            return jsonify(
-                {"error": "Room device is not active", "device_id": device_id}
-            ), 403
-
-        room = device.room
-
-        if room is None:
-            return jsonify({"error": "Registered room not found"}), 404
-
-        event = OccupancyEvent(
-            room_id=device.room_id,
-            device_id=device.device_id,
-            event_type=event_type.strip(),
-            occupancy_status=occupancy_status,
-            occurred_at=occurred_at,
+        return error_response(
+            "Invalid timestamp. Use ISO 8601 format with timezone.", 400
         )
 
-        room.occupancy_status = occupancy_status
-        room.last_occupancy_update = occurred_at
-
-        db.session.add(event)
-        db.session.commit()
-
-        return jsonify(
+    try:
+        event, duplicate = record_gateway_occupancy(
             {
-                "message": "Gateway message processed successfully",
-                "gateway_id": gateway_id,
-                "event": {
-                    "occupancy_event_id": event.occupancy_event_id,
-                    "room_id": event.room_id,
-                    "device_id": event.device_id,
-                    "event_type": event.event_type,
-                    "occupancy_status": event.occupancy_status,
-                    "occurred_at": event.occurred_at.isoformat(),
-                },
+                "device_id": data["device_id"],
+                "event_type": data["event_type"],
+                "occupancy_status": status,
+                "occurred_at": occurred_at.astimezone(UTC),
+            },
+            request.headers.get("X-Device-Key"),
+        )
+    except ServiceError as error:
+        return service_error_response(error)
+    except SQLAlchemyError as error:
+        return database_error_response("gateway.message", error)
+
+    return success_response(
+        {
+            "message": "Gateway message already processed"
+            if duplicate
+            else "Gateway message processed successfully",
+            "gateway_id": data["gateway_id"],
+            "event": {
+                "occupancy_event_id": event.occupancy_event_id,
+                "room_id": event.room_id,
+                "device_id": event.device_id,
+                "event_type": event.event_type,
+                "occupancy_status": event.occupancy_status,
+                "occurred_at": event.occurred_at.isoformat(),
+            },
+        },
+        200 if duplicate else 201,
+    )
+
+
+@gateway_bp.post("/devices/<device_id>/heartbeat")
+@limiter.limit(DEVICE, key_func=device_key_func)
+def gateway_device_heartbeat(device_id):
+    """Record communication from a registered device forwarded by the Gateway.
+    ---
+    tags:
+      - Gateway
+    parameters:
+      - in: path
+        name: device_id
+        type: string
+        required: true
+      - in: header
+        name: X-Device-Key
+        type: string
+        required: true
+    responses:
+      200:
+        description: Device marked ONLINE
+      401:
+        description: Invalid device credentials
+      403:
+        description: Device or room inactive
+    """
+    if not device_id or len(device_id) > 20:
+        return error_response("Invalid device_id", 400)
+    if request.content_length:
+        return error_response("Heartbeat must not include a request body", 400)
+    try:
+        device = record_heartbeat(device_id, request.headers.get("X-Device-Key"))
+        return success_response(
+            {
+                "device_id": device.device_id,
+                "current_status": device.current_status,
+                "last_communication_at": device.last_communication_at.isoformat(),
             }
-        ), 201
-
-    except SQLAlchemyError:
-        db.session.rollback()
-
-        return jsonify(
-            {"error": "Database error while processing gateway message"}
-        ), 500
+        )
+    except ServiceError as error:
+        return service_error_response(error)
+    except SQLAlchemyError as error:
+        return database_error_response("gateway.heartbeat", error)

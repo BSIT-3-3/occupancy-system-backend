@@ -31,6 +31,9 @@ class EmergencyBroadcastTarget(db.Model):
     room_id = db.Column(
         db.Integer, db.ForeignKey("room.room_id"), nullable=False, index=True
     )
+    recipient_device_id = db.Column(
+        db.String(20), db.ForeignKey("room_device.device_id"), nullable=True
+    )
     delivery_status = db.Column(
         db.String(20), nullable=False, default="PENDING", server_default="PENDING"
     )

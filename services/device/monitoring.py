@@ -7,6 +7,8 @@ from database.extensions import db
 from database.models.device_status_log import DeviceStatusLog
 from database.models.room import Room
 from database.models.room_device import RoomDevice
+from services.activity_log.logs import add_log
+from services.notification.notifications import add_notification
 
 
 def reconcile_offline_devices(timeout_seconds, *, now=None):
@@ -30,14 +32,31 @@ def reconcile_offline_devices(timeout_seconds, *, now=None):
             if device.room is None or not device.room.is_active:
                 continue
             device.current_status = "OFFLINE"
-            db.session.add(
-                DeviceStatusLog(
-                    device_id=device.device_id,
-                    previous_status="ONLINE",
-                    new_status="OFFLINE",
-                    changed_at=now,
-                    reason="HEARTBEAT_TIMEOUT",
-                )
+            status_log = DeviceStatusLog(
+                device_id=device.device_id,
+                previous_status="ONLINE",
+                new_status="OFFLINE",
+                changed_at=now,
+                reason="HEARTBEAT_TIMEOUT",
+            )
+            db.session.add(status_log)
+            db.session.flush()
+            add_log(
+                category="EVENT",
+                event_type="DEVICE_OFFLINE",
+                source_key=f"device_status:{status_log.device_status_id}",
+                room_id=device.room_id,
+                device_id=device.device_id,
+                resource_type="device_status_log",
+                resource_id=str(status_log.device_status_id),
+                details={"previous_status": "ONLINE", "reason": "HEARTBEAT_TIMEOUT"},
+            )
+            add_notification(
+                notification_type="DEVICE_OFFLINE",
+                source_type="device_status_log",
+                source_id=status_log.device_status_id,
+                room_id=device.room_id,
+                message=f"Device {device.device_id} is offline",
             )
             changed += 1
         db.session.commit()
@@ -69,7 +88,9 @@ def list_device_status_history(device_id, *, limit=100):
     return (
         db.session.query(DeviceStatusLog)
         .filter_by(device_id=device_id)
-        .order_by(DeviceStatusLog.changed_at.desc(), DeviceStatusLog.device_status_id.desc())
+        .order_by(
+            DeviceStatusLog.changed_at.desc(), DeviceStatusLog.device_status_id.desc()
+        )
         .limit(limit)
         .all()
     )
@@ -80,11 +101,8 @@ def get_device_summary():
     registered = db.session.query(RoomDevice).filter(
         RoomDevice.registration_status == "REGISTERED"
     )
-    eligible = (
-        registered.join(RoomDevice.room)
-        .filter(
-            Room.is_active.is_(True),
-        )
+    eligible = registered.join(RoomDevice.room).filter(
+        Room.is_active.is_(True),
     )
     counts = {
         status: eligible.filter(RoomDevice.current_status == status).count()

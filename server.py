@@ -10,8 +10,22 @@ register_blueprints(app)
 register_cli_commands(app)
 
 # Initialize Swagger
-swagger = Swagger(app)
+swagger_template = {
+    "securityDefinitions": {
+        "Bearer": {
+            "type": "apiKey",
+            "name": "Authorization",
+            "in": "header",
+            "description": "Enter: Bearer <access_token>"
+        }
+    },
+    "security": [
+        {"Bearer": []}
+    ]
+}
 
+
+swagger = Swagger(app, template=swagger_template)
 
 if __name__ == "__main__":
     app.run(debug=False)

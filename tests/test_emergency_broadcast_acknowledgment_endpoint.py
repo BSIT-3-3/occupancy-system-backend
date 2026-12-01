@@ -37,7 +37,11 @@ def _seed_devices(app):
 def _create(client, room_ids):
     response = client.post(
         CREATE_ROUTE,
-        json={"message_text": "Evacuate now", "target_room_ids": room_ids},
+        json={
+            "message_text": "Evacuate now",
+            "confirmed": True,
+            "target_room_ids": room_ids,
+        },
     )
     assert response.status_code == 201
     return response.json["broadcast_id"]

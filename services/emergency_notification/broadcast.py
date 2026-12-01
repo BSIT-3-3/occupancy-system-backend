@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from database.extensions import db
@@ -9,11 +9,41 @@ from database.models.emergency_broadcast import (
     EmergencyBroadcastTarget,
 )
 from database.models.room import Room
+from database.models.room_device import RoomDevice
+from services.activity_log.logs import add_log
 from services.errors import InvalidReferenceError
+from services.notification.notifications import add_notification
 
 
-def create_broadcast(*, message_text, target_room_ids, created_by):
-    unique_room_ids = list(dict.fromkeys(target_room_ids))
+def create_broadcast(
+    *, message_text, target_room_ids, target_device_ids=(), created_by
+):
+    unique_device_ids = list(dict.fromkeys(target_device_ids))
+    devices = (
+        db.session.query(RoomDevice)
+        .filter(RoomDevice.device_id.in_(unique_device_ids))
+        .all()
+    )
+    device_map = {device.device_id: device for device in devices}
+    invalid_device_ids = [
+        device_id
+        for device_id in unique_device_ids
+        if device_id not in device_map
+        or device_map[device_id].registration_status != "REGISTERED"
+    ]
+    if invalid_device_ids:
+        raise InvalidReferenceError(
+            "One or more target devices do not exist or are not registered",
+            details={"invalid_device_ids": invalid_device_ids},
+        )
+    unique_room_ids = list(
+        dict.fromkeys(
+            [
+                *target_room_ids,
+                *(device_map[device_id].room_id for device_id in unique_device_ids),
+            ]
+        )
+    )
     rooms = db.session.query(Room).filter(Room.room_id.in_(unique_room_ids)).all()
     room_map = {room.room_id: room for room in rooms}
     invalid_room_ids = [
@@ -31,10 +61,32 @@ def create_broadcast(*, message_text, target_room_ids, created_by):
         broadcast = EmergencyBroadcast(message_text=message_text, created_by=created_by)
         db.session.add(broadcast)
         db.session.flush()
+        selected_device_by_room = {
+            device_map[device_id].room_id: device_id for device_id in unique_device_ids
+        }
         broadcast.targets = [
-            EmergencyBroadcastTarget(room_id=room_id, delivery_status="PENDING")
+            EmergencyBroadcastTarget(
+                room_id=room_id,
+                recipient_device_id=selected_device_by_room.get(room_id),
+                delivery_status="PENDING",
+            )
             for room_id in unique_room_ids
         ]
+        add_log(
+            category="EVENT",
+            event_type="EMERGENCY_BROADCAST_CREATED",
+            source_key=f"broadcast:{broadcast.broadcast_id}",
+            actor_id=str(created_by),
+            resource_type="emergency_broadcast",
+            resource_id=str(broadcast.broadcast_id),
+            details={"target_room_ids": unique_room_ids},
+        )
+        add_notification(
+            notification_type="EMERGENCY_BROADCAST",
+            source_type="emergency_broadcast",
+            source_id=broadcast.broadcast_id,
+            message="Emergency broadcast created",
+        )
         db.session.commit()
         return broadcast
     except SQLAlchemyError:
@@ -42,23 +94,41 @@ def create_broadcast(*, message_text, target_room_ids, created_by):
         raise
 
 
-def record_dispatch(*, broadcast_id, room_id):
+def record_dispatch(*, broadcast_id, room_id, device_id=None):
     """Mark one pending target dispatched without changing terminal states.
 
     Return the target's current status, or None when the pair was never targeted.
     A repeated report returns DISPATCHED and preserves the original timestamp.
     """
     try:
+        recipient_filter = (
+            or_(
+                EmergencyBroadcastTarget.recipient_device_id.is_(None),
+                EmergencyBroadcastTarget.recipient_device_id == device_id,
+            )
+            if device_id is not None
+            else True
+        )
         result = db.session.execute(
             update(EmergencyBroadcastTarget)
             .where(
                 EmergencyBroadcastTarget.broadcast_id == broadcast_id,
                 EmergencyBroadcastTarget.room_id == room_id,
                 EmergencyBroadcastTarget.delivery_status == "PENDING",
+                recipient_filter,
             )
             .values(delivery_status="DISPATCHED", dispatched_at=datetime.now(UTC))
         )
         if result.rowcount:
+            add_log(
+                category="COMMUNICATION",
+                event_type="BROADCAST_DISPATCHED",
+                source_key=f"broadcast_dispatch:{broadcast_id}:{room_id}",
+                room_id=room_id,
+                device_id=device_id,
+                resource_type="emergency_broadcast",
+                resource_id=str(broadcast_id),
+            )
             db.session.commit()
             return "DISPATCHED"
 
@@ -66,6 +136,7 @@ def record_dispatch(*, broadcast_id, room_id):
             select(EmergencyBroadcastTarget.delivery_status).where(
                 EmergencyBroadcastTarget.broadcast_id == broadcast_id,
                 EmergencyBroadcastTarget.room_id == room_id,
+                recipient_filter,
             )
         ).scalar_one_or_none()
     except SQLAlchemyError:
@@ -73,7 +144,77 @@ def record_dispatch(*, broadcast_id, room_id):
         raise
 
 
-def record_acknowledgment(*, broadcast_id, room_id, allowed_prior_statuses):
+def pending_for_device(device):
+    return (
+        db.session.query(EmergencyBroadcastTarget)
+        .join(EmergencyBroadcast)
+        .filter(
+            EmergencyBroadcastTarget.room_id == device.room_id,
+            EmergencyBroadcastTarget.delivery_status == "PENDING",
+            or_(
+                EmergencyBroadcastTarget.recipient_device_id.is_(None),
+                EmergencyBroadcastTarget.recipient_device_id == device.device_id,
+            ),
+        )
+        .order_by(EmergencyBroadcast.created_at, EmergencyBroadcast.broadcast_id)
+        .all()
+    )
+
+
+def record_failure(*, broadcast_id, room_id, reason, device_id=None):
+    try:
+        recipient_filter = (
+            or_(
+                EmergencyBroadcastTarget.recipient_device_id.is_(None),
+                EmergencyBroadcastTarget.recipient_device_id == device_id,
+            )
+            if device_id is not None
+            else True
+        )
+        result = db.session.execute(
+            update(EmergencyBroadcastTarget)
+            .where(
+                EmergencyBroadcastTarget.broadcast_id == broadcast_id,
+                EmergencyBroadcastTarget.room_id == room_id,
+                EmergencyBroadcastTarget.delivery_status.in_(("PENDING", "DISPATCHED")),
+                recipient_filter,
+            )
+            .values(delivery_status="FAILED", failure_reason=reason)
+        )
+        target = db.session.execute(
+            select(EmergencyBroadcastTarget).where(
+                EmergencyBroadcastTarget.broadcast_id == broadcast_id,
+                EmergencyBroadcastTarget.room_id == room_id,
+                recipient_filter,
+            )
+        ).scalar_one_or_none()
+        if result.rowcount and target is not None:
+            add_log(
+                category="COMMUNICATION",
+                event_type="BROADCAST_DELIVERY_FAILED",
+                source_key=f"broadcast_failure:{target.target_id}",
+                room_id=target.room_id,
+                device_id=device_id,
+                resource_type="emergency_broadcast",
+                resource_id=str(broadcast_id),
+            )
+            add_notification(
+                notification_type="GATEWAY_COMMAND_FAILED",
+                source_type="emergency_broadcast_target",
+                source_id=target.target_id,
+                room_id=target.room_id,
+                message=f"Emergency delivery failed for room {target.room_id}: {reason}",
+            )
+            db.session.commit()
+        return target
+    except SQLAlchemyError:
+        db.session.rollback()
+        raise
+
+
+def record_acknowledgment(
+    *, broadcast_id, room_id, allowed_prior_statuses, device_id=None
+):
     """Acknowledge an existing target using the caller's agreed transition policy.
 
     The HTTP contract must decide which prior statuses are allowed. Repeated
@@ -82,22 +223,41 @@ def record_acknowledgment(*, broadcast_id, room_id, allowed_prior_statuses):
     """
     allowed_prior_statuses = set(allowed_prior_statuses) - {"ACKNOWLEDGED"}
     try:
+        recipient_filter = (
+            or_(
+                EmergencyBroadcastTarget.recipient_device_id.is_(None),
+                EmergencyBroadcastTarget.recipient_device_id == device_id,
+            )
+            if device_id is not None
+            else True
+        )
         result = db.session.execute(
             update(EmergencyBroadcastTarget)
             .where(
                 EmergencyBroadcastTarget.broadcast_id == broadcast_id,
                 EmergencyBroadcastTarget.room_id == room_id,
                 EmergencyBroadcastTarget.delivery_status.in_(allowed_prior_statuses),
+                recipient_filter,
             )
             .values(delivery_status="ACKNOWLEDGED", acknowledged_at=datetime.now(UTC))
         )
         if result.rowcount:
+            add_log(
+                category="COMMUNICATION",
+                event_type="BROADCAST_ACKNOWLEDGED",
+                source_key=f"broadcast_ack:{broadcast_id}:{room_id}",
+                room_id=room_id,
+                device_id=device_id,
+                resource_type="emergency_broadcast",
+                resource_id=str(broadcast_id),
+            )
             db.session.commit()
 
         return db.session.execute(
             select(EmergencyBroadcastTarget).where(
                 EmergencyBroadcastTarget.broadcast_id == broadcast_id,
                 EmergencyBroadcastTarget.room_id == room_id,
+                recipient_filter,
             )
         ).scalar_one_or_none()
     except SQLAlchemyError:

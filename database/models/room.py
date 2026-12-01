@@ -23,4 +23,20 @@ class Room(db.Model):
                 else None
             ),
             "is_active": self.is_active,
+            "device": (
+                {
+                    "device_id": self.device.device_id,
+                    "device_code": self.device.device_code,
+                    "device_name": self.device.device_name,
+                    "registration_status": self.device.registration_status,
+                    "current_status": self.device.current_status,
+                    "last_communication_at": (
+                        self.device.last_communication_at.isoformat()
+                        if self.device.last_communication_at
+                        else None
+                    ),
+                }
+                if self.device is not None
+                else None
+            ),
         }

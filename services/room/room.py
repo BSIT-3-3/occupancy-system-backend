@@ -1,4 +1,5 @@
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import joinedload
 
 from database.extensions import db
 from database.models.room import Room
@@ -7,11 +8,21 @@ from services.errors import ConflictError
 
 
 def list_rooms():
-    return db.session.query(Room).order_by(Room.room_number, Room.room_id).all()
+    return (
+        db.session.query(Room)
+        .options(joinedload(Room.device))
+        .order_by(Room.room_number, Room.room_id)
+        .all()
+    )
 
 
 def get_room(room_id):
-    return db.session.get(Room, room_id)
+    return (
+        db.session.query(Room)
+        .options(joinedload(Room.device))
+        .filter_by(room_id=room_id)
+        .first()
+    )
 
 
 def create_room(data):
