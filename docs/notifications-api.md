@@ -31,13 +31,21 @@ To receive new notifications, pass the previous `next_cursor` as `after_id`. The
       "source_id": 17,
       "room_id": 5,
       "message": "Assistance requested in room 101",
-      "created_at": "2026-12-01T02:30:00"
+      "created_at": "2026-12-01T02:30:00",
+      "is_read": false
     }
   ],
-  "next_cursor": 42
+  "next_cursor": 42,
+  "unread_count": 1
 }
 ```
 
 An initial call supplies recent history. The desktop can then poll with its returned cursor. It should use the source type and ID to open the appropriate existing detail or history view. The polling interval is a desktop choice; no push service or new notification channel is required.
 
-The backend does not track read/unread status. A shared versus per-administrator read state has not been specified. Gateway connection faults that are never reported to the backend cannot generate a backend notification; reported broadcast failures and device heartbeat timeouts can.
+The response includes each notification's `is_read` value and the current administrator's total `unread_count` across all stored notifications. Read state belongs to the authenticated administrator and is stored in `notification_read`; one administrator reading a notification does not change another administrator's count.
+
+`POST /api/notifications/<notification_id>/read` marks one existing notification as read for the current administrator. It is idempotent, requires the same administrator Bearer token, and returns the notification ID, `is_read: true`, and the updated `unread_count`. A missing notification returns 404. The desktop calls this endpoint only after a user opens a notification; a failed request must leave the UI unread.
+
+`GET /api/notifications/<notification_id>` returns one notification with its `is_read` value for the authenticated administrator. `DELETE /api/notifications/<notification_id>` permanently removes a notification and its read records for all administrators, returning `{"message": "Notification deleted"}`. Both require an active administrator Bearer token; a missing notification returns 404.
+
+Gateway connection faults that are never reported to the backend cannot generate a backend notification; reported broadcast failures and device heartbeat timeouts can.

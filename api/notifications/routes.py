@@ -1,11 +1,19 @@
 from flask import Blueprint, request
+from flask_jwt_extended import get_jwt_identity
 from sqlalchemy.exc import SQLAlchemyError
 
 from api.responses import database_error_response, error_response, success_response
 from api.security import admin_required
 from database.extensions import limiter
-from services.notification.notifications import list_notifications
-from services.security.rate_limits import READ
+from services.notification.notifications import (
+    count_unread_notifications,
+    delete_notification,
+    get_notification_api,
+    list_notifications,
+    mark_notification_read,
+    read_notification_ids,
+)
+from services.security.rate_limits import READ, WRITE
 
 notifications_bp = Blueprint("notifications", __name__, url_prefix="/api/notifications")
 
@@ -31,7 +39,7 @@ def get_notifications():
         default: 50
     responses:
       200:
-        description: Notifications and next polling cursor
+        description: Notifications, read status, unread count, and next polling cursor
       400:
         description: Invalid query parameters
       401:
@@ -51,13 +59,138 @@ def get_notifications():
         )
     try:
         items = list_notifications(after_id=after_id, limit=limit)
+        user_id = int(get_jwt_identity())
+        read_ids = read_notification_ids(
+            user_id=user_id,
+            notification_ids=[item.notification_id for item in items],
+        )
+        payload = []
+        for item in items:
+            record = item.to_dict()
+            record["is_read"] = item.notification_id in read_ids
+            payload.append(record)
         return success_response(
             {
-                "items": [item.to_dict() for item in items],
+                "items": payload,
                 "next_cursor": max(
                     (item.notification_id for item in items), default=after_id
                 ),
+                "unread_count": count_unread_notifications(user_id=user_id),
             }
         )
     except SQLAlchemyError as error:
         return database_error_response("notifications.list", error)
+
+
+@notifications_bp.post("/<int:notification_id>/read")
+@limiter.limit(WRITE)
+@admin_required
+def read_notification(notification_id):
+    """Persist the current administrator's read status for one notification.
+    ---
+    tags:
+      - Notifications
+    security:
+      - Bearer: []
+    parameters:
+      - in: path
+        name: notification_id
+        type: integer
+        required: true
+    responses:
+      200:
+        description: Read state saved and unread count returned
+      401:
+        description: Authentication required
+      403:
+        description: Administrator access required
+      404:
+        description: Notification not found
+    """
+    try:
+        user_id = int(get_jwt_identity())
+        item = mark_notification_read(
+            user_id=user_id, notification_id=notification_id
+        )
+        if item is None:
+            return error_response("Notification not found", 404)
+        return success_response(
+            {
+                "notification_id": item.notification_id,
+                "is_read": True,
+                "unread_count": count_unread_notifications(user_id=user_id),
+            }
+        )
+    except SQLAlchemyError as error:
+        return database_error_response("notifications.read", error)
+
+@notifications_bp.get("/<int:notification_id>")
+@limiter.limit(READ)
+@admin_required
+def get_notification(notification_id):
+    """Return one notification with the current administrator's read status.
+    ---
+    tags:
+      - Notifications
+    security:
+      - Bearer: []
+    parameters:
+      - in: path
+        name: notification_id
+        type: integer
+        required: true
+    responses:
+      200:
+        description: Notification and read status
+      401:
+        description: Authentication required
+      403:
+        description: Administrator access required
+      404:
+        description: Notification not found
+    """
+    try:
+        notification = get_notification_api(notification_id)
+        if notification is None:
+            return error_response("Notification not found", 404)
+        user_id = int(get_jwt_identity())
+        payload = notification.to_dict()
+        payload["is_read"] = notification_id in read_notification_ids(
+            user_id=user_id, notification_ids=[notification_id]
+        )
+        return success_response(payload)
+    except SQLAlchemyError as error:
+        return database_error_response("notifications.get", error)
+
+
+@notifications_bp.delete("/<int:notification_id>")
+@limiter.limit(WRITE)
+@admin_required
+def remove_notification(notification_id):
+    """Delete a notification for all administrators.
+    ---
+    tags:
+      - Notifications
+    security:
+      - Bearer: []
+    parameters:
+      - in: path
+        name: notification_id
+        type: integer
+        required: true
+    responses:
+      200:
+        description: Notification deleted
+      401:
+        description: Authentication required
+      403:
+        description: Administrator access required
+      404:
+        description: Notification not found
+    """
+    try:
+        if not delete_notification(notification_id):
+            return error_response("Notification not found", 404)
+        return success_response({"message": "Notification deleted"})
+    except SQLAlchemyError as error:
+        return database_error_response("notifications.delete", error)
