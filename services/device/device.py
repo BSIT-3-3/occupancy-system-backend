@@ -55,7 +55,7 @@ def create_device(data):
             room_id=room.room_id,
             device_code=data["device_code"],
             device_name=data.get("device_name"),
-            registration_status="PENDING",
+            registration_status="REGISTERED",
         )
         db.session.add(device)
         db.session.commit()

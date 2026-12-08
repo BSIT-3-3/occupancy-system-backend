@@ -4,7 +4,7 @@ The backend stores four kinds of administrator-visible activity in `activity_log
 
 - `EVENT`: occupancy events, assistance requests, device ONLINE/OFFLINE changes, and emergency broadcast creation.
 - `COMMUNICATION`: accepted Gateway occupancy messages, broadcast dispatch/failure/acknowledgment, and rejected Gateway requests.
-- `AUDIT`: successful administrator changes to accounts, rooms, devices, roles, profiles, assistance, occupancy history, and broadcasts; successful authentication actions, rejected logins, and CLI administrator bootstrap/device-key rotation.
+- `AUDIT`: successful administrator changes to accounts, rooms, devices, roles, profiles, assistance, occupancy history, and broadcasts; successful authentication actions, rejected logins, and CLI administrator bootstrap.
 - `SYSTEM`: HTTP requests that returned a 5xx error.
 
 Event and accepted communication records are written in the same transaction as their source change. Retries that do not make another change do not add another such record. Audit, rejected communication, and system error records are written after the HTTP operation. If that separate write fails, the Flask logger records the failure; a database outage cannot produce a database log.

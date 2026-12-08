@@ -25,12 +25,10 @@ device_management_bp = Blueprint("device_management", __name__)
 # is required on creation but can never be changed afterwards.
 _DEVICE_CREATE_FIELDS = {"device_id", "device_code", "device_name", "room_id"}
 
-# Fields an administrator may update. ``registration_status`` is constrained to
-# the lifecycle values the management API owns; activation to REGISTERED stays
-# with the device-key provisioning CLI so devices are never left without a key.
+# Administrators control the device lifecycle independently of Gateway credentials.
 _DEVICE_UPDATE_FIELDS = {"device_code", "device_name", "room_id", "registration_status"}
 
-_REGISTRATION_STATUSES = {"PENDING", "DEACTIVATED"}
+_REGISTRATION_STATUSES = {"PENDING", "REGISTERED", "DEACTIVATED"}
 
 
 def _validate_device_create():
@@ -301,7 +299,7 @@ def create_device():
               example: 1
     responses:
       201:
-        description: Device registered; activation is performed via the device-key CLI
+        description: Device registered and ready for Gateway reports
       400:
         description: Invalid input
       401:

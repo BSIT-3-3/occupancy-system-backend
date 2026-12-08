@@ -4,16 +4,16 @@
 
 This is a source review of the supplied checklist, updated after the authentication and startup fixes. `create_app()` now returns the Flask app, and blueprints are registered once in `api/__init__.py`. The test suite passes. Statuses still mark routes as **Partially Implemented** where their paths or behavior differ from the supplied contract. Many management routes use `/rooms` or `/devices`, rather than the required `/api/...` paths.
 
-The code has database backed room/device management, admin JWT sessions, device key checks, heartbeats, occupancy event handling, assistance workflows, emergency broadcast records, dashboard summaries, administrator notifications, and activity logs. The report module is largely absent.
+The code has database backed room/device management, admin JWT sessions, Gateway key checks, heartbeats, occupancy event handling, assistance workflows, emergency broadcast records, dashboard summaries, administrator notifications, and activity logs. The report module is largely absent.
 
 ## Authentication and accounts
 
 | Endpoint / Feature | Status | Remarks |
 | ------------------ | ------ | ------- |
 | POST `/api/auth/login` | Implemented | Validates active ADMIN credentials and creates a database backed access/refresh session. `api/authentication/routes.py`, `services/authentication/auth.py`, `services/authentication/tokens.py` |
-| Administrator authorization | Implemented | `admin_required` checks active ADMIN accounts on protected management and history routes; device generated writes use device keys. `api/security.py`, `api/assistance/routes.py`, `api/occupancy/routes.py` |
+| Administrator authorization | Implemented | `admin_required` checks active ADMIN accounts on protected management and history routes; Gateway forwarded writes use the Gateway key. `api/security.py`, `api/assistance/routes.py`, `api/occupancy/routes.py` |
 | Password hashing | Implemented | Admin creation and account updates hash passwords; login verifies hashes. `cli.py`, `services/authentication/user.py`, `services/authentication/auth.py` |
-| Gateway/device authentication | Partially Implemented | Per-device keys protect device and forwarded gateway requests; a separate Gateway identity/credential is still undecided. `services/security/device_auth.py`, `api/gateway/routes.py`, `api/assistance/routes.py` |
+| Gateway/device authentication | Implemented for HTTP | One environment configured Gateway key protects node-facing HTTP routes; registered device IDs still identify rooms. Radio sender verification remains outside this repository. `services/security/gateway_auth.py`, `api/gateway/routes.py`, `api/assistance/routes.py` |
 | POST `/api/auth/logout` (optional) | Implemented | Revokes the current database session and its access/refresh tokens. `api/authentication/routes.py`, `services/authentication/tokens.py`, `api/security.py` |
 | User account management (clarify) | Needs Clarification | Admin protected `/users` CRUD manages ADMIN accounts; public `/api/auth/register` now creates USER accounts that cannot admin-login. The requirement still does not decide whether admins should manage additional account types. `api/users/routes.py`, `services/authentication/user.py`, `api/authentication/routes.py` |
 
@@ -35,17 +35,17 @@ The code has database backed room/device management, admin JWT sessions, device 
 | ------------------ | ------ | ------- |
 | GET `/api/devices` | Partially Implemented | Database backed list exists at `/devices`; required path differs. `api/device_management/routes.py`, `services/device/device.py` |
 | GET `/api/devices/{id}` | Partially Implemented | `/devices/{id}` returns registration details; communication status is separate at `/api/device-monitoring/devices/{id}/status`. `api/device_management/routes.py`, `api/device_monitoring/routes.py` |
-| POST `/api/devices` | Partially Implemented | `/devices` validates unique ID/code and room assignment; devices start PENDING and require CLI key provisioning. `api/device_management/routes.py`, `services/device/device.py`, `cli.py` |
+| POST `/api/devices` | Partially Implemented | `/devices` validates unique ID/code and room assignment; devices start REGISTERED with no node key provisioning. `api/device_management/routes.py`, `services/device/device.py` |
 | POST `/api/devices/status` | Partially Implemented | Authenticated heartbeat updates communication state at `/api/device-monitoring/heartbeat`; required gateway path and message contract differ. Offline reconciliation requires an external schedule. `api/device_monitoring/routes.py`, `services/device/heartbeat.py`, `services/device/monitoring.py` |
 | PATCH `/api/devices/{id}` (clarify) | Needs Clarification | `/devices/{id}` edits code, name, room, and limited registration status, but permitted configuration fields remain unspecified. `api/device_management/routes.py`, `services/device/device.py` |
-| Device activation/deactivation (clarify) | Needs Clarification | Deactivation exists through `/devices/{id}` or DELETE; activation requires the `rotate-device-key --activate` CLI. Desired API control is unspecified. `api/device_management/routes.py`, `services/security/device_keys.py`, `cli.py` |
+| Device activation/deactivation | Implemented | Administrators can set `registration_status` to REGISTERED, PENDING, or DEACTIVATED through `/devices/{id}`. `api/device_management/routes.py` |
 | Firmware version tracking (optional) | Not Implemented | No firmware field in the device model or management API. `database/models/room_device.py`, `api/device_management/routes.py` |
 
 ## Occupancy
 
 | Endpoint / Feature | Status | Remarks |
 | ------------------ | ------ | ------- |
-| POST `/api/occupancy/events` | Implemented | Validates device key, room assignment, and status, then stores event and updates room. `api/occupancy/routes.py`, `services/occupancy/events.py`, `database/models/occupancy_event.py` |
+| POST `/api/occupancy/events` | Implemented | Validates the Gateway key, device-room assignment, and status, then stores event and updates room. `api/occupancy/routes.py`, `services/occupancy/events.py`, `database/models/occupancy_event.py` |
 | GET `/api/occupancy/events` | Implemented | Admin protected event history query supports a limit; room filtering remains a separate checklist item. `api/occupancy/routes.py` |
 | GET `/api/rooms/{id}/occupancy` (or room details) | Partially Implemented | Current status is stored and returned by `/rooms/{id}`; required `/api/rooms` path differs. `database/models/room.py`, `api/room_management/routes.py` |
 | GET `/api/rooms/{id}/occupancy/history` (or filtered events) | Not Implemented | No room history route or room filter on the general event list. `api/occupancy/routes.py` |
@@ -67,23 +67,23 @@ The code has database backed room/device management, admin JWT sessions, device 
 | POST `/api/emergencies` | Implemented | Admin protected; requires explicit confirmation and accepts selected room and device IDs. Also available at `/api/admin/emergency-broadcasts`. `api/emergency_notification/routes.py`, `services/emergency_notification/broadcast.py` |
 | GET `/api/emergencies` | Implemented | Admin protected broadcast history with target status. `api/emergency_notification/routes.py` |
 | GET `/api/emergencies/{id}` | Implemented | Admin protected broadcast detail and per-room delivery/failure state. `api/emergency_notification/routes.py` |
-| POST `/api/emergencies/{id}/acknowledgments` (clarify) | Needs Clarification | Provisional device authenticated gateway acknowledgment exists at `/api/gateway/emergency-broadcasts/{id}/acknowledgments`; sender/meaning and required path await decision. `api/emergency_notification/routes.py`, `docs/proposed-gateway-broadcast-contract.md` |
+| POST `/api/emergencies/{id}/acknowledgments` (clarify) | Needs Clarification | Gateway authenticated acknowledgment exists at `/api/gateway/emergency-broadcasts/{id}/acknowledgments`; required path still differs. `api/emergency_notification/routes.py` |
 | PATCH `/api/emergencies/{id}/cancel` | Not Implemented | No cancellation route or canceled state. `api/emergency_notification/routes.py`, `database/models/emergency_broadcast.py` |
-| Gateway pending commands | Implemented | Per-device authenticated pending feed at `/api/gateway/devices/{device_id}/emergency-broadcasts/pending`. `api/emergency_notification/routes.py` |
-| Gateway dispatch and failure result | Implemented | Per-device authenticated dispatch and failure-result routes update only the target room. `api/emergency_notification/routes.py`, `services/emergency_notification/broadcast.py` |
+| Gateway pending commands | Implemented | Gateway authenticated, device targeted pending feed at `/api/gateway/devices/{device_id}/emergency-broadcasts/pending`. `api/emergency_notification/routes.py` |
+| Gateway dispatch and failure result | Implemented | Gateway authenticated dispatch and failure-result routes update only the target room. `api/emergency_notification/routes.py`, `services/emergency_notification/broadcast.py` |
 
 ## Gateway communication
 
 | Endpoint / Feature | Status | Remarks |
 | ------------------ | ------ | ------- |
-| Receive occupancy messages | Implemented | `/api/gateway/messages` validates the device key and payload, processes exact retries once, rejects stale room updates, and refreshes device communication status. `api/gateway/routes.py`, `services/gateway/messages.py` |
+| Receive occupancy messages | Implemented | `/api/gateway/messages` validates the Gateway key and payload, processes exact retries once, rejects stale room updates, and refreshes device communication status. `api/gateway/routes.py`, `services/gateway/messages.py` |
 | Receive assistance messages | Partially Implemented | Authenticated `/assistance-requests` accepts forwarded device requests, but the gateway message endpoint has no assistance message type. `api/gateway/routes.py`, `api/assistance/routes.py` |
 | Receive device status messages | Implemented for Room Nodes | Authenticated `POST /api/gateway/devices/{device_id}/heartbeat` reuses the existing heartbeat service and offline reconciliation. Separate Gateway health is not modeled. `api/gateway/routes.py`, `services/device/heartbeat.py` |
 | Send emergency commands | Implemented as polling | Authenticated per-device pending feed, dispatch, failure-result, and acknowledgment routes are available. Gateway firmware must poll and transmit over LoRa. `api/emergency_notification/routes.py` |
 | Incoming message validation | Implemented for occupancy | Required fields, types, lengths, status, timezone-aware timestamp, and unsupported fields are checked. `gateway_id` is descriptive, not authenticated. `api/gateway/routes.py` |
 | Communication error handling | Partially Implemented | Database failures return safe errors; Gateway command failures can be reported per target. No persistent Gateway connection or LoRa failure log exists. `api/gateway/routes.py`, `api/emergency_notification/routes.py` |
 | Message acknowledgment (clarify) | Needs Clarification | HTTP success responses and emergency receipt acknowledgment exist; the general message acknowledgment contract is undefined. `api/gateway/routes.py`, `api/emergency_notification/routes.py` |
-| Retry mechanism (clarify) | Needs Clarification | No backend retry workflow; retry ownership and rules are unspecified. `docs/device-authentication-and-heartbeat.md`, `docs/proposed-gateway-broadcast-contract.md` |
+| Retry mechanism (clarify) | Needs Clarification | No backend retry workflow; retry ownership and rules are unspecified. `docs/gateway-communication.md` |
 
 ## Dashboard
 
@@ -140,7 +140,7 @@ The code has database backed room/device management, admin JWT sessions, device 
 
 ## Recommended development priorities
 
-1. Align remaining required `/api/...` paths and settle whether the Gateway needs its own identity beyond per-device keys.
+1. Align remaining required `/api/...` paths and define any future Gateway identity needs beyond the shared configured key.
 2. Complete gateway assistance message routing and add emergency command delivery/results.
 3. Add emergency history/detail/cancellation and the required dashboard aggregates.
 4. Build reports from the existing event, communication, system, and audit records.

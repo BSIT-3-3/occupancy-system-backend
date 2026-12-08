@@ -36,10 +36,6 @@ class InvalidRefreshTokenError(ServiceError):
     pass
 
 
-class InvalidDeviceCredentialsError(ServiceError):
-    pass
-
-
 class InactiveDeviceError(ServiceError):
     pass
 

@@ -13,7 +13,6 @@ class RoomDevice(db.Model):
     device_code = db.Column(db.String(50), unique=True, nullable=False)
     device_name = db.Column(db.String(50))
     registration_status = db.Column(db.String(30))
-    credential_hash = db.Column(db.String(64), nullable=True)
     registered_at = db.Column(db.DateTime(timezone=True), server_default=db.func.now())
     current_status = db.Column(
         db.String(10), nullable=False, default="UNKNOWN", server_default="UNKNOWN"
@@ -21,9 +20,6 @@ class RoomDevice(db.Model):
     last_communication_at = db.Column(db.DateTime(timezone=True))
 
     __table_args__ = (
-        db.UniqueConstraint(
-            "credential_hash", name="uq_room_device_credential_hash"
-        ),
         db.CheckConstraint(
             "current_status IN ('UNKNOWN', 'ONLINE', 'OFFLINE')",
             name="ck_room_device_current_status",

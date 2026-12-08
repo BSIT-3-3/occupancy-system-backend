@@ -16,7 +16,6 @@ def _registered_device():
         room_id=room.room_id,
         device_code="SENSOR-001",
         registration_status="REGISTERED",
-        credential_hash="a" * 64,
     )
     db.session.add(device)
     db.session.flush()

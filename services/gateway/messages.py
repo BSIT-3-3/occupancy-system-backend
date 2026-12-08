@@ -8,13 +8,13 @@ from database.models.occupancy_event import OccupancyEvent
 from services.activity_log.logs import add_log
 from services.errors import ConflictError, InactiveRoomError, NotFoundError
 from services.notification.notifications import add_notification
-from services.security.device_auth import authenticate_device
+from services.security.device_auth import get_registered_device
 
 
-def record_gateway_occupancy(data, credential):
+def record_gateway_occupancy(data):
     """Store a forwarded event once and keep current room/device state in sync."""
     try:
-        device = authenticate_device(data["device_id"], credential, lock=True)
+        device = get_registered_device(data["device_id"], lock=True)
         room = device.room
         if room is None:
             raise NotFoundError("Registered room not found")

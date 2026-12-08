@@ -25,6 +25,7 @@ def create_app(config_override=None):
 
     app.config["SQLALCHEMY_DATABASE_URI"] = database_url
     app.config["JWT_SECRET_KEY"] = os.getenv("JWT_SECRET_KEY")
+    app.config["GATEWAY_API_KEY"] = os.getenv("GATEWAY_API_KEY")
     app.config["JWT_ACCESS_TOKEN_EXPIRES"] = timedelta(minutes=15)
     app.config["JWT_REFRESH_TOKEN_EXPIRES"] = timedelta(days=7)
     app.config["AUTH_SESSION_MAX_AGE"] = timedelta(days=30)
@@ -96,7 +97,7 @@ def create_app(config_override=None):
             allow_headers=[
                 "Content-Type",
                 "Authorization",
-                "X-Device-Key",
+                "X-Gateway-Key",
             ],
             methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         )

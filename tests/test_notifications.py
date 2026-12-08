@@ -25,7 +25,7 @@ def test_notification_polling_auth_validation_and_paging(
         "items": [], "next_cursor": None, "unread_count": 0
     }
 
-    headers = {"X-Device-Key": occupancy_data["device_key"]}
+    headers = {"X-Gateway-Key": occupancy_data["device_key"]}
     payload = {
         "room_id": occupancy_data["room_id"],
         "device_id": occupancy_data["device_id"],
@@ -56,7 +56,7 @@ def test_notification_polling_auth_validation_and_paging(
 def test_read_status_is_persisted_per_administrator(
     app, client, unauthenticated_client, occupancy_data
 ):
-    headers = {"X-Device-Key": occupancy_data["device_key"]}
+    headers = {"X-Gateway-Key": occupancy_data["device_key"]}
     payload = {
         "room_id": occupancy_data["room_id"],
         "device_id": occupancy_data["device_id"],
@@ -116,7 +116,7 @@ def test_read_status_is_persisted_per_administrator(
 
 
 def test_get_and_delete_notification(app, client, unauthenticated_client, occupancy_data):
-    headers = {"X-Device-Key": occupancy_data["device_key"]}
+    headers = {"X-Gateway-Key": occupancy_data["device_key"]}
     payload = {
         "room_id": occupancy_data["room_id"],
         "device_id": occupancy_data["device_id"],
@@ -155,7 +155,7 @@ def test_gateway_occupancy_and_heartbeat_notifications_are_not_duplicated(
         "occupancy_status": "OCCUPIED",
         "timestamp": now.isoformat(),
     }
-    headers = {"X-Device-Key": occupancy_data["device_key"]}
+    headers = {"X-Gateway-Key": occupancy_data["device_key"]}
     assert (
         unauthenticated_client.post(
             "/api/gateway/messages", json=payload, headers=headers
@@ -203,7 +203,7 @@ def test_direct_occupancy_notifies_only_on_status_change(
         "event_type": "MOTION_DETECTED",
         "occupancy_status": "OCCUPIED",
     }
-    headers = {"X-Device-Key": occupancy_data["device_key"]}
+    headers = {"X-Gateway-Key": occupancy_data["device_key"]}
     for _ in range(2):
         assert (
             unauthenticated_client.post(
@@ -231,7 +231,7 @@ def test_broadcast_and_first_gateway_failure_create_notifications(
         f"/api/gateway/devices/{occupancy_data['device_id']}"
         f"/emergency-broadcasts/{broadcast.json['broadcast_id']}/result"
     )
-    headers = {"X-Device-Key": occupancy_data["device_key"]}
+    headers = {"X-Gateway-Key": occupancy_data["device_key"]}
     for _ in range(2):
         assert (
             unauthenticated_client.post(

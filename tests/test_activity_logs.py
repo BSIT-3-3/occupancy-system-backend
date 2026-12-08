@@ -3,7 +3,6 @@ from datetime import UTC, datetime
 from database.extensions import db
 from database.models.activity_log import ActivityLog
 from database.models.role import Role
-from services.security.device_keys import provision_device_key
 
 
 def test_log_routes_require_admin_and_validate_filters(client, unauthenticated_client):
@@ -30,7 +29,7 @@ def test_event_logs_page_filter_and_avoid_gateway_retry_duplicates(
         "occupancy_status": "OCCUPIED",
         "timestamp": datetime.now(UTC).isoformat(),
     }
-    headers = {"X-Device-Key": occupancy_data["device_key"]}
+    headers = {"X-Gateway-Key": occupancy_data["device_key"]}
     assert (
         unauthenticated_client.post(
             "/api/gateway/messages", json=payload, headers=headers
@@ -72,7 +71,7 @@ def test_event_logs_page_filter_and_avoid_gateway_retry_duplicates(
         unauthenticated_client.post(
             "/api/gateway/messages",
             json=payload,
-            headers={"X-Device-Key": "invalid"},
+            headers={"X-Gateway-Key": "invalid"},
         ).status_code
         == 401
     )
@@ -148,7 +147,7 @@ def test_emergency_delivery_changes_and_system_errors_are_logged(
         f"/api/gateway/devices/{occupancy_data['device_id']}"
         f"/emergency-broadcasts/{broadcast_id}/dispatch"
     )
-    headers = {"X-Device-Key": occupancy_data["device_key"]}
+    headers = {"X-Gateway-Key": occupancy_data["device_key"]}
     for _ in range(2):
         assert unauthenticated_client.post(url, headers=headers).status_code == 200
     assert [
@@ -168,7 +167,7 @@ def test_emergency_delivery_changes_and_system_errors_are_logged(
     )
 
 
-def test_cli_account_and_device_key_actions_log_without_credentials(
+def test_cli_account_action_logs_without_credentials(
     app, client, occupancy_data
 ):
     runner = app.test_cli_runner()
@@ -182,12 +181,6 @@ def test_cli_account_and_device_key_actions_log_without_credentials(
         ]
     )
     assert created.exit_code == 0
-    with app.app_context():
-        credential = provision_device_key(occupancy_data["device_id"])
     logs = client.get("/api/logs/audit").json["items"]
-    assert {item["event_type"] for item in logs} == {
-        "ADMIN_BOOTSTRAPPED",
-        "DEVICE_KEY_ROTATED",
-    }
-    assert credential not in str(logs)
+    assert {item["event_type"] for item in logs} == {"ADMIN_BOOTSTRAPPED"}
     assert "cli-password-123" not in str(logs)

@@ -1,5 +1,3 @@
-import hashlib
-
 from database.extensions import db
 from database.models.room import Room
 from database.models.room_device import RoomDevice
@@ -20,7 +18,6 @@ def _seed(app):
                     device_code=f"CODE{number}",
                     room_id=room.room_id,
                     registration_status="REGISTERED",
-                    credential_hash=hashlib.sha256(f"key{number}".encode()).hexdigest(),
                 )
             )
         db.session.commit()
@@ -52,7 +49,7 @@ def test_confirmation_recipients_and_gateway_delivery(
     pending_url = "/api/gateway/devices/DEV102/emergency-broadcasts/pending"
     unauthorized = unauthenticated_client.get(pending_url)
     assert unauthorized.status_code == 401
-    headers = {"X-Device-Key": "key102"}
+    headers = {"X-Gateway-Key": app.config["GATEWAY_API_KEY"]}
     pending = unauthenticated_client.get(pending_url, headers=headers)
     assert pending.status_code == 200
     assert pending.json["items"] == [

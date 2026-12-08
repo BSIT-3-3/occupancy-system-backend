@@ -7,13 +7,13 @@ from database.models.device_status_log import DeviceStatusLog
 from services.activity_log.logs import add_log
 from services.errors import InactiveDeviceError
 from services.notification.notifications import add_notification
-from services.security.device_auth import authenticate_device
+from services.security.device_auth import get_registered_device
 
 
-def record_heartbeat(device_id, credential):
+def record_heartbeat(device_id):
     """Record a valid heartbeat and log only an actual transition to ONLINE."""
     try:
-        device = authenticate_device(device_id, credential, lock=True)
+        device = get_registered_device(device_id, lock=True)
         if device.room is None or not device.room.is_active:
             raise InactiveDeviceError("Device is not registered to an active room")
 

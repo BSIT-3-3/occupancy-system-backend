@@ -8,7 +8,7 @@ def create_event(client, occupancy_data):
             "occupancy_status": "OCCUPIED",
         },
         headers={
-            "X-Device-Key": occupancy_data["device_key"],
+            "X-Gateway-Key": occupancy_data["device_key"],
         },
     )
 
@@ -23,8 +23,8 @@ def test_create_occupancy_event(client, occupancy_data):
     assert data["event"]["occupancy_status"] == "OCCUPIED"
 
 
-def test_create_event_missing_fields(client):
-    response = client.post("/api/occupancy/events", json={})
+def test_create_event_missing_fields(client, app):
+    response = client.post("/api/occupancy/events", json={}, headers={"X-Gateway-Key": app.config["GATEWAY_API_KEY"]})
 
     assert response.status_code == 400
 
@@ -39,7 +39,7 @@ def test_create_event_invalid_status(client, occupancy_data):
             "occupancy_status": "INVALID",
         },
         headers={
-            "X-Device-Key": occupancy_data["device_key"],
+            "X-Gateway-Key": occupancy_data["device_key"],
         },
     )
 
@@ -56,7 +56,7 @@ def test_create_event_room_not_found(client, occupancy_data):
             "occupancy_status": "OCCUPIED",
         },
         headers={
-            "X-Device-Key": occupancy_data["device_key"],
+            "X-Gateway-Key": occupancy_data["device_key"],
         },
     )
 
@@ -73,11 +73,11 @@ def test_create_event_device_not_found(client, occupancy_data):
             "occupancy_status": "OCCUPIED",
         },
         headers={
-            "X-Device-Key": occupancy_data["device_key"],
+            "X-Gateway-Key": occupancy_data["device_key"],
         },
     )
 
-    assert response.status_code == 401
+    assert response.status_code == 404
 
 
 def test_get_all_occupancy_events(client, occupancy_data):

@@ -8,8 +8,6 @@ from database.models.role import Role
 from database.models.user import User
 from services.activity_log.logs import add_log
 from services.device.monitoring import reconcile_offline_devices
-from services.errors import ServiceError
-from services.security.device_keys import provision_device_key
 
 
 def register_cli_commands(app):
@@ -66,28 +64,6 @@ def register_cli_commands(app):
                 "Admin account creation failed. Check application logs."
             ) from None
         click.echo("Admin account created.")
-
-    @app.cli.command("rotate-device-key")
-    @click.option("--device-id", prompt=True)
-    @click.option(
-        "--activate",
-        is_flag=True,
-        help="Activate a pending device while provisioning its key.",
-    )
-    def rotate_device_key(device_id, activate):
-        """Provision or rotate a device's API key; the key is shown once."""
-        try:
-            credential = provision_device_key(device_id.strip(), activate=activate)
-        except ServiceError as error:
-            raise click.ClickException(str(error)) from None
-        except SQLAlchemyError as error:
-            db.session.rollback()
-            current_app.logger.error(
-                "Device key provisioning failed (%s)", type(error).__name__
-            )
-            raise click.ClickException("Device key provisioning failed.") from None
-
-        click.echo(f"Device key (shown once): {credential}")
 
     @app.cli.command("reconcile-device-status")
     def reconcile_device_status():

@@ -20,8 +20,9 @@ from services.emergency_notification.broadcast import (
     record_failure,
 )
 from services.errors import InactiveDeviceError, ServiceError
-from services.security.device_auth import authenticate_device
-from services.security.rate_limits import DEVICE, READ, WRITE, device_key_func
+from services.security.device_auth import get_registered_device
+from services.security.gateway_auth import gateway_required
+from services.security.rate_limits import DEVICE, READ, WRITE, gateway_key_func
 
 emergency_broadcast_bp = Blueprint(
     "emergency_broadcast", __name__, url_prefix="/api/admin"
@@ -184,14 +185,15 @@ def get_emergency_broadcast(broadcast_id):
 
 
 def _gateway_device(device_id):
-    device = authenticate_device(device_id, request.headers.get("X-Device-Key"))
+    device = get_registered_device(device_id)
     if device.room is None or not device.room.is_active:
         raise InactiveDeviceError("Device is not registered to an active room")
     return device
 
 
 @emergency_broadcast_gateway_bp.get("/devices/<device_id>/emergency-broadcasts/pending")
-@limiter.limit(DEVICE, key_func=device_key_func)
+@limiter.limit(DEVICE, key_func=gateway_key_func)
+@gateway_required
 def get_pending_broadcasts(device_id):
     try:
         device = _gateway_device(device_id)
@@ -219,7 +221,8 @@ def get_pending_broadcasts(device_id):
 @emergency_broadcast_gateway_bp.post(
     "/devices/<device_id>/emergency-broadcasts/<int:broadcast_id>/dispatch"
 )
-@limiter.limit(DEVICE, key_func=device_key_func)
+@limiter.limit(DEVICE, key_func=gateway_key_func)
+@gateway_required
 def report_broadcast_dispatch(device_id, broadcast_id):
     if request.content_length:
         return error_response("Dispatch report must not include a request body", 400)
@@ -249,7 +252,8 @@ def report_broadcast_dispatch(device_id, broadcast_id):
 @emergency_broadcast_gateway_bp.post(
     "/devices/<device_id>/emergency-broadcasts/<int:broadcast_id>/result"
 )
-@limiter.limit(DEVICE, key_func=device_key_func)
+@limiter.limit(DEVICE, key_func=gateway_key_func)
+@gateway_required
 def report_broadcast_failure(device_id, broadcast_id):
     data, error = validate_json_request(("status", "reason"))
     if error:
@@ -290,7 +294,8 @@ def report_broadcast_failure(device_id, broadcast_id):
 @emergency_broadcast_gateway_bp.post(
     "/emergency-broadcasts/<int:broadcast_id>/acknowledgments"
 )
-@limiter.limit(DEVICE, key_func=device_key_func)
+@limiter.limit(DEVICE, key_func=gateway_key_func)
+@gateway_required
 def acknowledge_emergency_broadcast(broadcast_id):
     """Record a Room Node's confirmed receipt, forwarded by the Gateway.
     ---
@@ -302,10 +307,10 @@ def acknowledge_emergency_broadcast(broadcast_id):
         type: integer
         required: true
       - in: header
-        name: X-Device-Key
+        name: X-Gateway-Key
         type: string
         required: true
-        description: Credential for the Room Node that confirmed receipt
+        description: Shared Gateway credential
       - in: body
         name: body
         required: true
@@ -322,7 +327,7 @@ def acknowledge_emergency_broadcast(broadcast_id):
       400:
         description: Invalid request body
       401:
-        description: Invalid device credentials
+        description: Invalid Gateway credentials
       403:
         description: Device is not registered
       404:

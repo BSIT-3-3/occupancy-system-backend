@@ -1,5 +1,3 @@
-import hashlib
-
 from database.extensions import db
 from database.models.emergency_broadcast import EmergencyBroadcastTarget
 from database.models.room import Room
@@ -7,7 +5,7 @@ from database.models.room_device import RoomDevice
 from services.emergency_notification.broadcast import record_dispatch
 
 CREATE_ROUTE = "/api/admin/emergency-broadcasts"
-KEYS = {"DEVICE-101": "room-101-test-key", "DEVICE-102": "room-102-test-key"}
+KEYS = {"DEVICE-101": "test-gateway-secret-key-material-32-characters", "DEVICE-102": "test-gateway-secret-key-material-32-characters"}
 
 
 def _seed_devices(app):
@@ -25,9 +23,6 @@ def _seed_devices(app):
                     room_id=room.room_id,
                     device_code=device_id,
                     registration_status="REGISTERED",
-                    credential_hash=hashlib.sha256(
-                        KEYS[device_id].encode("utf-8")
-                    ).hexdigest(),
                 )
             )
         db.session.commit()
@@ -51,7 +46,7 @@ def _ack(client, broadcast_id, device_id="DEVICE-101", key=None, **kwargs):
     return client.post(
         f"/api/gateway/emergency-broadcasts/{broadcast_id}/acknowledgments",
         json={"device_id": device_id, **kwargs},
-        headers={"X-Device-Key": KEYS[device_id] if key is None else key},
+        headers={"X-Gateway-Key": KEYS[device_id] if key is None else key},
     )
 
 
@@ -145,7 +140,7 @@ def test_unknown_broadcast_and_untargeted_room_do_not_create_targets(
         assert targets[0].delivery_status == "PENDING"
 
 
-def test_invalid_credentials_and_device_identity_cannot_acknowledge(
+def test_invalid_gateway_credentials_and_wrong_target_cannot_acknowledge(
     app, client, unauthenticated_client
 ):
     room_ids = _seed_devices(app)
@@ -154,15 +149,16 @@ def test_invalid_credentials_and_device_identity_cannot_acknowledge(
 
     missing = unauthenticated_client.post(url, json={"device_id": "DEVICE-101"})
     wrong = _ack(unauthenticated_client, broadcast_id, key="wrong-key")
-    other_device_key = unauthenticated_client.post(
+    other_device = unauthenticated_client.post(
         url,
         json={"device_id": "DEVICE-102"},
-        headers={"X-Device-Key": KEYS["DEVICE-101"]},
+        headers={"X-Gateway-Key": KEYS["DEVICE-101"]},
     )
     admin_token_only = client.post(url, json={"device_id": "DEVICE-101"})
-    for response in (missing, wrong, other_device_key, admin_token_only):
+    for response in (missing, wrong, admin_token_only):
         assert response.status_code == 401
-        assert response.json == {"error": "Invalid device credentials"}
+        assert response.json == {"error": "Invalid Gateway credentials"}
+    assert other_device.status_code == 404
 
     with app.app_context():
         db.session.get(RoomDevice, "DEVICE-101").registration_status = "PENDING"
@@ -182,7 +178,7 @@ def test_malformed_acknowledgments_leave_status_unchanged(
     room_ids = _seed_devices(app)
     broadcast_id = _create(client, [room_ids[0]])
     url = f"/api/gateway/emergency-broadcasts/{broadcast_id}/acknowledgments"
-    headers = {"X-Device-Key": KEYS["DEVICE-101"]}
+    headers = {"X-Gateway-Key": KEYS["DEVICE-101"]}
     requests = [
         {"data": "not-json"},
         {"json": []},

@@ -17,10 +17,10 @@ def get_dashboard_summary():
     occupied = sum(room.occupancy_status == "OCCUPIED" for room in active_rooms)
 
     pending_assistance = (
-        db.session.query(AssistanceRequest).filter_by(status="PENDING").count()
+        db.session.query(AssistanceRequest).filter_by(status="PENDING", deleted_at=None).count()
     )
     acknowledged_assistance = (
-        db.session.query(AssistanceRequest).filter_by(status="ACKNOWLEDGED").count()
+        db.session.query(AssistanceRequest).filter_by(status="ACKNOWLEDGED", deleted_at=None).count()
     )
 
     in_delivery = EmergencyBroadcast.query.filter(

@@ -1,4 +1,3 @@
-import hashlib
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -23,6 +22,7 @@ def app():
             "TESTING": True,
             "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
             "JWT_SECRET_KEY": "test-only-secret-key-material-at-least-32-characters",
+            "GATEWAY_API_KEY": "test-gateway-secret-key-material-32-characters",
             "RATELIMIT_ENABLED": False,
         }
     )
@@ -85,7 +85,7 @@ def unauthenticated_client(app):
 
 @pytest.fixture
 def occupancy_data(app):
-    device_key = "test-device-secret-key-12345"
+    device_key = app.config["GATEWAY_API_KEY"]
 
     with app.app_context():
         room = Room(
@@ -104,7 +104,6 @@ def occupancy_data(app):
             device_code="TEST-CODE-001",
             device_name="Test Device",
             registration_status="REGISTERED",
-            credential_hash=hashlib.sha256(device_key.encode("utf-8")).hexdigest(),
         )
 
         db.session.add(device)

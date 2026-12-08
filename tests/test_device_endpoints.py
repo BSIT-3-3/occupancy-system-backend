@@ -31,7 +31,7 @@ def test_device_registration_and_retrieval(client):
     assert body["device_code"] == "ESP32-001"
     assert body["device_name"] == "Room Sensor"
     assert body["room_id"] == room_id
-    assert body["registration_status"] == "PENDING"
+    assert body["registration_status"] == "REGISTERED"
     assert "registered_at" in body
     # The credential hash must never be exposed by the management API.
     assert "credential_hash" not in body
@@ -252,12 +252,12 @@ def test_device_payload_validation_and_authentication(client, unauthenticated_cl
     assert immutable.status_code == 400
     assert immutable.json["error"] == "Unsupported fields"
 
-    # Activation to REGISTERED is owned by the device-key CLI, not management.
-    bad_status = client.patch(
+    # Administrators can reactivate devices without provisioning node credentials.
+    activated = client.patch(
         "/devices/DEV001", json={"registration_status": "REGISTERED"}
     )
-    assert bad_status.status_code == 400
-    assert bad_status.json["error"] == "Invalid registration_status"
+    assert activated.status_code == 200
+    assert activated.json["registration_status"] == "REGISTERED"
 
     assert unauthenticated_client.get("/devices").status_code == 401
 

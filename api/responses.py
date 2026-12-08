@@ -10,7 +10,6 @@ from services.errors import (
     InactiveDeviceError,
     InactiveRoomError,
     InvalidCredentialsError,
-    InvalidDeviceCredentialsError,
     InvalidReferenceError,
     InvalidRefreshTokenError,
     NotFoundError,
@@ -58,7 +57,6 @@ def service_error_response(error):
         InvalidCredentialsError: 401,
         InactiveAccountError: 403,
         InvalidRefreshTokenError: 401,
-        InvalidDeviceCredentialsError: 401,
         InactiveDeviceError: 403,
         InactiveRoomError: 403,
     }

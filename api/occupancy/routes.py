@@ -11,14 +11,14 @@ from services.errors import (
     AssociationError,
     InactiveDeviceError,
     InactiveRoomError,
-    InvalidDeviceCredentialsError,
     NotFoundError,
     ServiceError,
 )
 from services.occupancy.events import (
     create_occupancy_event as record_occupancy_event,
 )
-from services.security.rate_limits import DEVICE, device_key_func
+from services.security.gateway_auth import gateway_required
+from services.security.rate_limits import DEVICE, gateway_key_func
 
 occupancy_bp = Blueprint("occupancy", __name__, url_prefix="/api/occupancy")
 
@@ -38,9 +38,6 @@ def handle_service_error(error):
     if isinstance(error, NotFoundError):
         return error_response(str(error), 404, **error.details)
 
-    if isinstance(error, InvalidDeviceCredentialsError):
-        return error_response(str(error), 401, **error.details)
-
     if isinstance(error, InactiveDeviceError):
         return error_response(str(error), 403, **error.details)
 
@@ -55,7 +52,8 @@ def handle_service_error(error):
 
 # POST: CREATE A NEW OCCUPANCY EVENT
 @occupancy_bp.post("/events")
-@limiter.limit(DEVICE, key_func=device_key_func)
+@limiter.limit(DEVICE, key_func=gateway_key_func)
+@gateway_required
 def create_occupancy_event():
     """
     Record an occupancy event.
@@ -88,17 +86,17 @@ def create_occupancy_event():
               enum: [AVAILABLE, OCCUPIED]
               example: OCCUPIED
       - in: header
-        name: X-Device-Key
+        name: X-Gateway-Key
         type: string
         required: true
-        description: Per-device credential provisioned by an operator
+        description: Shared Gateway credential
     responses:
       201:
         description: Occupancy event recorded successfully
       400:
         description: Invalid request or field values
       401:
-        description: Invalid device credentials
+        description: Invalid Gateway credentials
       403:
         description: Inactive device
       404:
@@ -150,10 +148,7 @@ def create_occupancy_event():
     data["occupancy_status"] = status
 
     try:
-        event = record_occupancy_event(
-            data,
-            request.headers.get("X-Device-Key"),
-        )
+        event = record_occupancy_event(data)
 
         return success_response(
             {

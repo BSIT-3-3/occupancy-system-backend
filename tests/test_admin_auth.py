@@ -17,6 +17,7 @@ def test_admin_login_returns_bearer_token(client, unauthenticated_client):
     assert response.status_code == 200
     assert response.json["message"] == "Login successful"
     assert response.json["user"]["username"] == "test-admin"
+    assert response.json["user"]["role_name"] == "ADMIN"
     assert response.json["access_token"]
 
     protected = unauthenticated_client.get(

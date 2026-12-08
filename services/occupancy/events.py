@@ -12,13 +12,13 @@ from services.errors import (
     NotFoundError,
 )
 from services.notification.notifications import add_notification
-from services.security.device_auth import authenticate_device
+from services.security.device_auth import get_registered_device
 
 
-def create_occupancy_event(data, credential):
+def create_occupancy_event(data):
     try:
         device_id = data["device_id"].strip()
-        device = authenticate_device(device_id, credential)
+        device = get_registered_device(device_id)
         room = db.session.get(Room, data["room_id"])
         if room is None:
             raise NotFoundError("Room not found", details={"room_id": data["room_id"]})

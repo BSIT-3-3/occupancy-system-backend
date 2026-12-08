@@ -20,7 +20,8 @@ from services.device.monitoring import (
     serialize_status_history,
 )
 from services.errors import ServiceError
-from services.security.rate_limits import DEVICE, READ, device_key_func
+from services.security.gateway_auth import gateway_required
+from services.security.rate_limits import DEVICE, READ, gateway_key_func
 
 device_monitoring_bp = Blueprint(
     "device_monitoring", __name__, url_prefix="/api/device-monitoring"
@@ -28,7 +29,8 @@ device_monitoring_bp = Blueprint(
 
 
 @device_monitoring_bp.post("/heartbeat")
-@limiter.limit(DEVICE, key_func=device_key_func)
+@limiter.limit(DEVICE, key_func=gateway_key_func)
+@gateway_required
 def receive_heartbeat():
     """Accept a heartbeat from a registered Room Node.
     ---
@@ -49,10 +51,10 @@ def receive_heartbeat():
               maxLength: 20
               example: DEV001
       - in: header
-        name: X-Device-Key
+        name: X-Gateway-Key
         type: string
         required: true
-        description: Per-device credential provisioned by an operator
+        description: Shared Gateway credential
     responses:
       200:
         description: Heartbeat accepted; current status is ONLINE
@@ -70,7 +72,7 @@ def receive_heartbeat():
       400:
         description: Invalid request body
       401:
-        description: Device credentials are invalid
+        description: Gateway credentials are invalid
       403:
         description: Device is not registered or its room is inactive
       500:
@@ -91,7 +93,7 @@ def receive_heartbeat():
         return error_response("device_id must not exceed 20 characters", 400)
 
     try:
-        device = record_heartbeat(device_id, request.headers.get("X-Device-Key"))
+        device = record_heartbeat(device_id)
     except ServiceError as error:
         return service_error_response(error)
     except SQLAlchemyError as error:

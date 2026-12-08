@@ -19,3 +19,5 @@ class AssistanceRequest(db.Model):
     acknowledged_at = db.Column(db.DateTime(timezone=True))
     resolved_at = db.Column(db.DateTime(timezone=True))
     remarks = db.Column(db.Text)
+    admin_notes = db.Column(db.Text)
+    deleted_at = db.Column(db.DateTime(timezone=True))

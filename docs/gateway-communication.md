@@ -1,43 +1,17 @@
-# Gateway communication in this backend
+# Gateway communication
 
-The Gateway uses the existing per-Room-Node `X-Device-Key` over HTTP(S). The
-backend authenticates the device identified in each request. `gateway_id` in
-an occupancy message is descriptive; there is no separate Gateway credential
-or Gateway health record in the current schema.
+Room Nodes send their identity and occupancy data over LoRa to the Gateway. Nodes do not need backend credentials. The Gateway sends HTTP(S) requests with one `X-Gateway-Key` header, whose value matches `GATEWAY_API_KEY` on the Flask backend. Keep this secret out of firmware, source control, URLs, and logs. Use HTTPS outside local development.
 
-## Room Node data sent by the Gateway
+The backend uses each reported `device_id` to find its `room_device` record and assigned room. The device must be `REGISTERED`, and its room must be active. Device and room records remain necessary for occupancy history, heartbeat status, emergency broadcasts, and the desktop dashboard. The `gateway_id` field in occupancy messages is descriptive; there is one configured Gateway credential, not a credential database.
 
-- `POST /api/gateway/messages` accepts a forwarded occupancy event with
-  `gateway_id`, `device_id`, `event_type`, `occupancy_status`, and a timezone-aware
-  ISO 8601 `timestamp`. The backend validates all fields, authenticates the
-  device, and checks its assigned active room. It stores the event, updates the
-  room's current occupancy, and refreshes device communication status.
-- Repeating the exact same device, event type, status, and timestamp returns
-  HTTP 200 with the original event. A new event older than or equal to the
-  room's current occupancy update returns HTTP 409 and does not change the
-  room. A newly stored event returns HTTP 201.
-- `POST /api/gateway/devices/{device_id}/heartbeat` accepts an empty body and
-  the matching device key. It updates the device's last communication time and
-  ONLINE status through the existing heartbeat service.
+## Occupancy
 
-The dashboard reads room occupancy and device connectivity from these stored
-records. The existing `reconcile-device-status` CLI must run on a schedule to
-mark devices OFFLINE after the configured heartbeat timeout. Receiving an
-occupancy event refreshes device communication, but it does not replace a
-regular heartbeat schedule.
+`POST /api/gateway/messages` with `X-Gateway-Key` accepts `gateway_id`, `device_id`, `event_type`, `occupancy_status` (`AVAILABLE` or `OCCUPIED`), and a timezone-aware ISO 8601 `timestamp`. The backend derives `room_id` from the registered device. It saves the event, updates the room occupancy and device communication status, and creates the existing logs and notifications. An exact retry returns 200 with the original event; a new event returns 201; a stale event returns 409. Missing or incorrect Gateway credentials return 401. A missing server key returns 503 and fails closed.
 
-## Commands retrieved by the Gateway
+The repository's serial bridge (`api/gateway/bridge.py`) accepts `RX|OCCUPANCY,<device_id>,<event_type>,<occupancy_status>` and forwards it to this route. It assigns a UTC timestamp at receipt. It also accepts the existing `RX|ASSISTANCE,<device_id>` frame and forwards to `POST /assistance-requests`. The backend derives the assistance room from the device when no `room_id` is supplied. The serial source must provide the correct registered `device_id`; radio sender verification and firmware are outside this repository.
 
-The backend does not push LoRa frames. For each provisioned device, the Gateway
-polls `GET /api/gateway/devices/{device_id}/emergency-broadcasts/pending` with
-that device's key. The response contains only pending broadcasts for its room
-and includes the message, room ID, device ID, broadcast ID, and target ID.
-After transmission, the Gateway posts to that device's `/dispatch` route.
-On radio or network failure it posts a `FAILED` result with a reason to the
-`/result` route. A Room Node receipt is sent to the broadcast
-`/acknowledgments` route. All command operations reject an inactive room or
-invalid device key.
+## Heartbeats and emergency commands
 
-The Gateway firmware, LoRa protocol, retry policy, Gateway identity, and a
-separate Gateway ONLINE/OFFLINE signal remain outside this backend. Gateway
-health cannot be inferred reliably from Room Node heartbeats alone.
+`POST /api/gateway/devices/{device_id}/heartbeat` accepts an empty body. `POST /api/device-monitoring/heartbeat` accepts JSON `{"device_id": "DEV001"}`. Both require the Gateway header. An event refreshes the device's communication time; `flask --app server reconcile-device-status` still marks timed-out devices offline and needs a scheduler.
+
+The Gateway may poll `GET /api/gateway/devices/{device_id}/emergency-broadcasts/pending`, report `/dispatch` or `/result`, and post `/api/gateway/emergency-broadcasts/{broadcast_id}/acknowledgments` using the same Gateway header. These operations keep their device and room targeting checks. The Gateway firmware, LoRa retry policy, and hardware health signal are outside this repository.

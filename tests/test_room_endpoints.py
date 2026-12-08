@@ -1,5 +1,3 @@
-import hashlib
-
 from database.extensions import db
 from database.models.assistance_request import AssistanceRequest
 from database.models.occupancy_event import OccupancyEvent
@@ -135,7 +133,7 @@ def test_room_payload_validation_and_authentication(client, unauthenticated_clie
 
 
 def test_inactive_room_rejects_new_assistance_requests(app, unauthenticated_client):
-    device_key = "inactive-device-test-key"
+    device_key = app.config["GATEWAY_API_KEY"]
     with app.app_context():
         room = Room(
             room_number="105",
@@ -150,7 +148,6 @@ def test_inactive_room_rejects_new_assistance_requests(app, unauthenticated_clie
                 room_id=room.room_id,
                 device_code="INACTIVE-CODE",
                 registration_status="REGISTERED",
-                credential_hash=hashlib.sha256(device_key.encode("utf-8")).hexdigest(),
             )
         )
         db.session.commit()
@@ -159,7 +156,7 @@ def test_inactive_room_rejects_new_assistance_requests(app, unauthenticated_clie
     response = unauthenticated_client.post(
         "/assistance-requests",
         json={"room_id": room_id, "device_id": "INACTIVE-DEVICE"},
-        headers={"X-Device-Key": device_key},
+        headers={"X-Gateway-Key": device_key},
     )
     assert response.status_code == 403
     assert response.json == {"error": "Room is inactive"}

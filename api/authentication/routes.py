@@ -154,7 +154,7 @@ def login():
         {
             "message": "Login successful",
             **tokens,
-            "user": user.to_dict(),
+            "user": {**user.to_dict(), "role_name": user.role.role_name},
         }
     )
 

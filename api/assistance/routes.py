@@ -11,7 +11,8 @@ from database.models.room import Room
 from services.activity_log.logs import add_log
 from services.errors import ServiceError
 from services.notification.notifications import add_notification
-from services.security.device_auth import authenticate_device
+from services.security.device_auth import get_registered_device
+from services.security.gateway_auth import gateway_required
 from services.security.rate_limits import ASSISTANCE, READ, WRITE
 
 assistance_bp = Blueprint("assistance", __name__)
@@ -29,29 +30,31 @@ def request_to_dict(item):
         ),
         "resolved_at": (item.resolved_at.isoformat() if item.resolved_at else None),
         "remarks": item.remarks,
+        "admin_notes": item.admin_notes,
     }
 
 
 # CREATE: Receive a new assistance request
 @assistance_bp.post("/assistance-requests")
 @limiter.limit(ASSISTANCE)
+@gateway_required
 def create_assistance_request():
-    """Receive a Room Node's assistance request using its X-Device-Key.
+    """Receive a Room Node's assistance request through the Gateway.
     ---
     tags: [Assistance]
     consumes: [application/json]
     parameters:
       - in: header
-        name: X-Device-Key
+        name: X-Gateway-Key
         type: string
         required: true
-        description: Credential for the Room Node identified by device_id
+        description: Shared Gateway credential
       - in: body
         name: body
         required: true
         schema:
           type: object
-          required: [room_id, device_id]
+          required: [device_id]
           properties:
             room_id: {type: integer}
             device_id: {type: string}
@@ -59,7 +62,7 @@ def create_assistance_request():
     responses:
       201: {description: Assistance request stored}
       400: {description: Invalid request or device-room association}
-      401: {description: Invalid device credentials}
+      401: {description: Invalid Gateway credentials}
       403: {description: Device or room is inactive}
       500: {description: Database operation failed}
     """
@@ -71,10 +74,10 @@ def create_assistance_request():
     room_id = data.get("room_id")
     device_id = data.get("device_id")
 
-    if room_id is None or not isinstance(device_id, str) or not device_id.strip():
-        return jsonify({"error": "room_id and device_id are required"}), 400
+    if not isinstance(device_id, str) or not device_id.strip():
+        return jsonify({"error": "device_id is required"}), 400
 
-    if type(room_id) is not int or room_id <= 0:
+    if room_id is not None and (type(room_id) is not int or room_id <= 0):
         return jsonify({"error": "room_id must be an integer"}), 400
 
     if (
@@ -85,10 +88,8 @@ def create_assistance_request():
         return jsonify({"error": "remarks must be a string or null"}), 400
 
     try:
-        device = authenticate_device(
-            device_id.strip(), request.headers.get("X-Device-Key")
-        )
-        room = db.session.get(Room, room_id)
+        device = get_registered_device(device_id.strip())
+        room = db.session.get(Room, room_id if room_id is not None else device.room_id)
 
         if room is None:
             return jsonify({"error": "Room not found"}), 400
@@ -152,7 +153,7 @@ def get_assistance_requests():
       500: {description: Database operation failed}
     """
     try:
-        items = AssistanceRequest.query.order_by(
+        items = AssistanceRequest.query.filter(AssistanceRequest.deleted_at.is_(None)).order_by(
             AssistanceRequest.requested_at.desc()
         ).all()
         return jsonify([request_to_dict(item) for item in items]), 200
@@ -186,16 +187,13 @@ def get_assistance_request(request_id):
     try:
         item = db.session.get(AssistanceRequest, request_id)
 
-        if item is None:
+        if item is None or item.deleted_at is not None:
             return jsonify({"error": "Assistance request not found"}), 404
 
         return jsonify(request_to_dict(item)), 200
 
     except SQLAlchemyError:
         return jsonify({"error": "Database operation failed"}), 500
-
-
-# UPDATE: Update request status, timestamps, or remarks
 
 
 # UPDATE: Move an assistance request through its workflow
@@ -221,7 +219,7 @@ def update_assistance_request(request_id):
           type: object
           properties:
             status: {type: string, enum: [ACKNOWLEDGED, RESOLVED]}
-            remarks: {type: string}
+            admin_notes: {type: string, description: Administrator notes; original device remarks are read-only}
     responses:
       200: {description: Assistance request updated}
       400: {description: Invalid input or status transition}
@@ -235,7 +233,7 @@ def update_assistance_request(request_id):
     if not isinstance(data, dict):
         return jsonify({"error": "A JSON object is required"}), 400
 
-    allowed_fields = {"status", "remarks"}
+    allowed_fields = {"status", "admin_notes"}
     unknown_fields = set(data.keys()) - allowed_fields
 
     if unknown_fields:
@@ -254,15 +252,18 @@ def update_assistance_request(request_id):
     ):
         return jsonify({"error": "status must be a non-empty string"}), 400
 
-    if "remarks" in data and (
-        data["remarks"] is not None and not isinstance(data["remarks"], str)
+    if "admin_notes" in data and (
+        data["admin_notes"] is not None and not isinstance(data["admin_notes"], str)
     ):
-        return jsonify({"error": "remarks must be a string or null"}), 400
+        return jsonify({"error": "admin_notes must be a string or null"}), 400
+
+    if isinstance(data.get("admin_notes"), str) and len(data["admin_notes"]) > 2000:
+        return jsonify({"error": "admin_notes must not exceed 2000 characters"}), 400
 
     try:
         item = db.session.get(AssistanceRequest, request_id)
 
-        if item is None:
+        if item is None or item.deleted_at is not None:
             return jsonify({"error": "Assistance request not found"}), 404
 
         if "status" in data:
@@ -296,13 +297,46 @@ def update_assistance_request(request_id):
 
                 item.status = new_status
 
-        if "remarks" in data:
-            item.remarks = data["remarks"]
+        if "admin_notes" in data:
+            item.admin_notes = data["admin_notes"]
 
         db.session.commit()
 
         return jsonify(request_to_dict(item)), 200
 
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({"error": "Database operation failed"}), 500
+
+
+@assistance_bp.delete("/assistance-requests/<int:request_id>")
+@limiter.limit(WRITE)
+@admin_required
+def delete_assistance_request(request_id):
+    """Soft-delete an assistance request while retaining its event and audit history.
+    ---
+    tags: [Assistance]
+    security:
+      - Bearer: []
+    parameters:
+      - in: path
+        name: request_id
+        type: integer
+        required: true
+    responses:
+      200: {description: Assistance request deleted}
+      401: {description: Authentication required}
+      403: {description: Administrator access required}
+      404: {description: Assistance request not found}
+      500: {description: Database operation failed}
+    """
+    try:
+        item = db.session.get(AssistanceRequest, request_id)
+        if item is None or item.deleted_at is not None:
+            return jsonify({"error": "Assistance request not found"}), 404
+        item.deleted_at = datetime.now(UTC)
+        db.session.commit()
+        return jsonify({"message": "Assistance request deleted", "assistance_request_id": request_id}), 200
     except SQLAlchemyError:
         db.session.rollback()
         return jsonify({"error": "Database operation failed"}), 500
