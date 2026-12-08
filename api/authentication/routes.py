@@ -15,6 +15,10 @@ from api.responses import (
 )
 from api.security import admin_required
 from database.extensions import db, limiter
+from realtime.connections import (
+    disconnect_session_connections,
+    disconnect_user_connections,
+)
 from services.authentication.auth import authenticate_user
 from services.authentication.tokens import (
     create_session_token_pair,
@@ -230,6 +234,7 @@ def logout():
     except SQLAlchemyError as error:
         return database_error_response("authentication.logout", error)
 
+    disconnect_session_connections(int(claims["sid"]))
     return success_response({"message": "Logged out"})
 
 
@@ -264,6 +269,7 @@ def logout_all():
     except SQLAlchemyError as error:
         return database_error_response("authentication.logout_all", error)
 
+    disconnect_user_connections(user_id)
     return success_response(
         {"message": "All sessions logged out", "revoked_sessions": revoked_count}
     )

@@ -12,7 +12,27 @@ from services.errors import (
     NotFoundError,
 )
 from services.notification.notifications import add_notification
+from realtime.event_names import OCCUPANCY_CHANGED
+from realtime.publisher import publish_admin_event
 from services.security.device_auth import get_registered_device
+
+
+def build_occupancy_changed_payload(
+    room, device, event, previous_status, updated_at
+):
+    if updated_at.tzinfo is None:
+        updated_at = updated_at.replace(tzinfo=UTC)
+    else:
+        updated_at = updated_at.astimezone(UTC)
+    return {
+        "room_id": room.room_id,
+        "room_number": room.room_number,
+        "device_id": device.device_id,
+        "previous_occupancy_status": previous_status,
+        "current_occupancy_status": room.occupancy_status,
+        "occupancy_event_id": event.occupancy_event_id,
+        "last_occupancy_update": updated_at.isoformat(),
+    }
 
 
 def create_occupancy_event(data):
@@ -28,7 +48,8 @@ def create_occupancy_event(data):
             raise InactiveRoomError("Room is inactive")
 
         now = datetime.now(UTC)
-        status_changed = room.occupancy_status != data["occupancy_status"]
+        previous_status = room.occupancy_status
+        status_changed = previous_status != data["occupancy_status"]
         room.occupancy_status = data["occupancy_status"]
         room.last_occupancy_update = now
         event = OccupancyEvent(
@@ -60,7 +81,14 @@ def create_occupancy_event(data):
                 room_id=room.room_id,
                 message=f"Room {room.room_number} is now {room.occupancy_status}",
             )
+            event_data = build_occupancy_changed_payload(
+                room, device, event, previous_status, now
+            )
+        else:
+            event_data = None
         db.session.commit()
+        if event_data is not None:
+            publish_admin_event(OCCUPANCY_CHANGED, event_data)
         return event
     except SQLAlchemyError:
         db.session.rollback()

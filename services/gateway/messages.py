@@ -8,6 +8,9 @@ from database.models.occupancy_event import OccupancyEvent
 from services.activity_log.logs import add_log
 from services.errors import ConflictError, InactiveRoomError, NotFoundError
 from services.notification.notifications import add_notification
+from services.occupancy.events import build_occupancy_changed_payload
+from realtime.event_names import OCCUPANCY_CHANGED
+from realtime.publisher import publish_admin_event
 from services.security.device_auth import get_registered_device
 
 
@@ -76,8 +79,10 @@ def record_gateway_occupancy(data):
                 message=f"Device {device.device_id} is online",
             )
 
+        occupancy_event_data = None
         if existing is None:
             status_changed = room.occupancy_status != data["occupancy_status"]
+            previous_occupancy_status = room.occupancy_status
             room.occupancy_status = data["occupancy_status"]
             room.last_occupancy_update = occurred_at
             existing = OccupancyEvent(
@@ -120,7 +125,16 @@ def record_gateway_occupancy(data):
                     room_id=room.room_id,
                     message=f"Room {room.room_number} is now {room.occupancy_status}",
                 )
+                occupancy_event_data = build_occupancy_changed_payload(
+                    room,
+                    device,
+                    existing,
+                    previous_occupancy_status,
+                    occurred_at,
+                )
         db.session.commit()
+        if occupancy_event_data is not None:
+            publish_admin_event(OCCUPANCY_CHANGED, occupancy_event_data)
         return existing, is_duplicate
     except SQLAlchemyError:
         db.session.rollback()

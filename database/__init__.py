@@ -7,7 +7,7 @@ from flask import Flask
 from flask_cors import CORS
 from sqlalchemy import URL
 
-from database.extensions import db, jwt, limiter, migrate
+from database.extensions import db, jwt, limiter, migrate, socketio
 
 
 def create_app(config_override=None):
@@ -77,6 +77,37 @@ def create_app(config_override=None):
     if config_override:
         app.config.update(config_override)
 
+    socket_origins = app.config.get(
+        "SOCKETIO_ALLOWED_ORIGINS",
+        os.getenv("SOCKETIO_ALLOWED_ORIGINS", ""),
+    )
+    if isinstance(socket_origins, str):
+        socket_origins = [
+            origin.strip()
+            for origin in socket_origins.split(",")
+            if origin.strip()
+        ]
+    if not isinstance(socket_origins, (list, tuple)) or any(
+        not isinstance(origin, str) or not origin.strip() or origin.strip() == "*"
+        for origin in socket_origins
+    ):
+        raise RuntimeError(
+            "SOCKETIO_ALLOWED_ORIGINS must contain exact origins; "
+            "wildcard is not allowed"
+        )
+    app.config["SOCKETIO_ALLOWED_ORIGINS"] = tuple(origin.strip() for origin in socket_origins)
+    try:
+        auth_check_interval = float(app.config.get("SOCKETIO_AUTH_CHECK_INTERVAL", 15))
+    except (TypeError, ValueError) as error:
+        raise RuntimeError(
+            "SOCKETIO_AUTH_CHECK_INTERVAL must be a positive number"
+        ) from error
+    if auth_check_interval <= 0:
+        raise RuntimeError(
+            "SOCKETIO_AUTH_CHECK_INTERVAL must be a positive number"
+        )
+    app.config["SOCKETIO_AUTH_CHECK_INTERVAL"] = auth_check_interval
+
     jwt_secret = app.config.get("JWT_SECRET_KEY")
     if not isinstance(jwt_secret, str) or len(jwt_secret) < 32:
         raise RuntimeError(
@@ -87,6 +118,16 @@ def create_app(config_override=None):
     migrate.init_app(app, db)
     jwt.init_app(app)
     limiter.init_app(app)
+    # Import handlers before init_app so Flask-SocketIO binds them to each app's
+    # underlying server during initialization.
+    import realtime.handlers  # noqa: F401
+
+    socketio.init_app(
+        app,
+        async_mode="threading",
+        cors_allowed_origins=list(app.config["SOCKETIO_ALLOWED_ORIGINS"]) or None,
+        manage_session=False,
+    )
 
     from api.responses import error_response
 

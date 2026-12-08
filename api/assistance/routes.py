@@ -11,6 +11,8 @@ from database.models.room import Room
 from services.activity_log.logs import add_log
 from services.errors import ServiceError
 from services.notification.notifications import add_notification
+from realtime.event_names import ASSISTANCE_CREATED, ASSISTANCE_UPDATED
+from realtime.publisher import publish_admin_event
 from services.security.device_auth import get_registered_device
 from services.security.rate_limits import ASSISTANCE, READ, WRITE
 
@@ -30,6 +32,30 @@ def request_to_dict(item):
         "resolved_at": (item.resolved_at.isoformat() if item.resolved_at else None),
         "remarks": item.remarks,
         "admin_notes": item.admin_notes,
+    }
+
+
+def assistance_event_payload(item, room, *, previous_status=None, updated_at=None):
+    def utc_isoformat(value):
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=UTC)
+        else:
+            value = value.astimezone(UTC)
+        return value.isoformat()
+
+    return {
+        "assistance_request_id": item.assistance_request_id,
+        "room_id": item.room_id,
+        "room_number": room.room_number,
+        "device_id": item.device_id,
+        "status": item.status,
+        "previous_status": previous_status,
+        "requested_at": utc_isoformat(item.requested_at),
+        "acknowledged_at": utc_isoformat(item.acknowledged_at),
+        "resolved_at": utc_isoformat(item.resolved_at),
+        "updated_at": utc_isoformat(updated_at),
     }
 
 
@@ -124,7 +150,9 @@ def create_assistance_request():
             room_id=room.room_id,
             message=f"Assistance requested in room {room.room_number}",
         )
+        event_data = assistance_event_payload(item, room)
         db.session.commit()
+        publish_admin_event(ASSISTANCE_CREATED, event_data)
 
         return jsonify(request_to_dict(item)), 201
 
@@ -265,6 +293,10 @@ def update_assistance_request(request_id):
         if item is None or item.deleted_at is not None:
             return jsonify({"error": "Assistance request not found"}), 404
 
+        previous_status = item.status
+        previous_admin_notes = item.admin_notes
+        updated_at = None
+
         if "status" in data:
             new_status = data["status"].strip().upper()
             current_status = item.status.upper()
@@ -287,6 +319,7 @@ def update_assistance_request(request_id):
                     ), 400
 
                 now = datetime.now(UTC)
+                updated_at = now
 
                 if new_status == "ACKNOWLEDGED":
                     item.acknowledged_at = now
@@ -299,7 +332,24 @@ def update_assistance_request(request_id):
         if "admin_notes" in data:
             item.admin_notes = data["admin_notes"]
 
+        meaningful_update = (
+            item.status != previous_status
+            or item.admin_notes != previous_admin_notes
+        )
+        event_data = None
+        if meaningful_update:
+            updated_at = updated_at or datetime.now(UTC)
+            room = db.session.get(Room, item.room_id)
+            event_data = assistance_event_payload(
+                item,
+                room,
+                previous_status=previous_status,
+                updated_at=updated_at,
+            )
+
         db.session.commit()
+        if event_data is not None:
+            publish_admin_event(ASSISTANCE_UPDATED, event_data)
 
         return jsonify(request_to_dict(item)), 200
 
