@@ -4,7 +4,7 @@ from flask import Blueprint, jsonify, request
 from sqlalchemy.exc import SQLAlchemyError
 
 from api.responses import service_error_response
-from api.security import admin_required
+from api.security import admin_required, device_required
 from database.extensions import db, limiter
 from database.models.assistance_request import AssistanceRequest
 from database.models.room import Room
@@ -12,7 +12,6 @@ from services.activity_log.logs import add_log
 from services.errors import ServiceError
 from services.notification.notifications import add_notification
 from services.security.device_auth import get_registered_device
-from services.security.gateway_auth import gateway_required
 from services.security.rate_limits import ASSISTANCE, READ, WRITE
 
 assistance_bp = Blueprint("assistance", __name__)
@@ -37,7 +36,7 @@ def request_to_dict(item):
 # CREATE: Receive a new assistance request
 @assistance_bp.post("/assistance-requests")
 @limiter.limit(ASSISTANCE)
-@gateway_required
+@device_required
 def create_assistance_request():
     """Receive a Room Node's assistance request through the Gateway.
     ---
@@ -45,10 +44,10 @@ def create_assistance_request():
     consumes: [application/json]
     parameters:
       - in: header
-        name: X-Gateway-Key
+        name: X-Device-Key
         type: string
         required: true
-        description: Shared Gateway credential
+        description: Credential provisioned for the device_id in this request
       - in: body
         name: body
         required: true

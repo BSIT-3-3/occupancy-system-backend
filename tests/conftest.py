@@ -13,6 +13,7 @@ from database.models.room import Room
 from database.models.room_device import RoomDevice
 from database.models.user import User
 from database.models.user_session import UserSession
+from services.security.device_auth import hash_device_key
 
 
 @pytest.fixture
@@ -22,7 +23,7 @@ def app():
             "TESTING": True,
             "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
             "JWT_SECRET_KEY": "test-only-secret-key-material-at-least-32-characters",
-            "GATEWAY_API_KEY": "test-gateway-secret-key-material-32-characters",
+            "DEVICE_API_KEY_HASHES": {},
             "RATELIMIT_ENABLED": False,
         }
     )
@@ -85,7 +86,7 @@ def unauthenticated_client(app):
 
 @pytest.fixture
 def occupancy_data(app):
-    device_key = app.config["GATEWAY_API_KEY"]
+    device_key = "test-device-key-TEST-DEV-001"
 
     with app.app_context():
         room = Room(
@@ -108,6 +109,7 @@ def occupancy_data(app):
 
         db.session.add(device)
         db.session.commit()
+        app.config["DEVICE_API_KEY_HASHES"][device.device_id] = hash_device_key(device_key)
 
         return {
             "room_id": room.room_id,

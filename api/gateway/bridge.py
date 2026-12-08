@@ -14,30 +14,39 @@ load_dotenv()
 SERIAL_PORT = os.getenv("SERIAL_PORT", "COM5")
 BAUD_RATE = int(os.getenv("BAUD_RATE", "9600"))
 
-API_URL = "http://127.0.0.1:5000/assistance-requests"
+BASE_URL = os.getenv("BACKEND_URL", "http://127.0.0.1:5000").rstrip("/")
 
-# Room number to registered device mapping
+ASSISTANCE_API_URL = f"{BASE_URL}/assistance-requests"
+OCCUPANCY_API_URL = f"{BASE_URL}/api/occupancy/events"
+
 DEVICES = {
     "101": {
         "room_id": 1,
         "device_id": "DEV001",
-        "device_key": os.environ["DEVICE_KEY_101"]
+        "device_key": os.getenv("DEVICE_KEY_101")
     },
     "102": {
         "room_id": 2,
         "device_id": "DEV002",
-        "device_key": os.environ["DEVICE_KEY_102"]
+        "device_key": os.getenv("DEVICE_KEY_102")
     }
 }
 
-# Track assistance status separately per room
+# Track successfully submitted statuses per room
 last_assistance_status = {}
+last_occupancy_status = {}
+
 
 # =====================================
 # SEND ASSISTANCE REQUEST
 # =====================================
 
 def send_assistance(room_id, device_id, device_key):
+
+    if not device_key:
+        print(f"No device credential is configured for {device_id}")
+        return False
+
     payload = {
         "room_id": room_id,
         "device_id": device_id
@@ -49,7 +58,7 @@ def send_assistance(room_id, device_id, device_key):
 
     try:
         response = requests.post(
-            API_URL,
+            ASSISTANCE_API_URL,
             json=payload,
             headers=headers,
             timeout=5
@@ -63,7 +72,51 @@ def send_assistance(room_id, device_id, device_key):
         return True
 
     except requests.RequestException as error:
-        print(f"API request failed for {device_id}: {error}")
+        print(f"Assistance API failed: {error}")
+
+        if error.response is not None:
+            print(error.response.text)
+
+        return False
+
+
+# =====================================
+# SEND OCCUPANCY EVENT
+# =====================================
+
+def send_occupancy(room_id, device_id, occupancy, device_key):
+
+    if not device_key:
+        print(f"No device credential is configured for {device_id}")
+        return False
+
+    payload = {
+        "room_id": room_id,
+        "device_id": device_id,
+        "event_type": "STATUS_REPORTED",
+        "occupancy_status": occupancy
+    }
+
+    headers = {"X-Device-Key": device_key}
+
+    try:
+        response = requests.post(
+            OCCUPANCY_API_URL,
+            json=payload,
+            headers=headers,
+            timeout=5
+        )
+
+        response.raise_for_status()
+
+        print(f"Occupancy recorded: {device_id}")
+        print(f"New status: {occupancy}")
+        print(f"HTTP Status: {response.status_code}")
+
+        return True
+
+    except requests.RequestException as error:
+        print(f"Occupancy API failed: {error}")
 
         if error.response is not None:
             print(error.response.text)
@@ -117,14 +170,40 @@ def process_message(message):
     print(f"Emergency: {emergency}")
     print("------------------------------")
 
-    previous_status = last_assistance_status.get(
+    # =================================
+    # PROCESS OCCUPANCY
+    # =================================
+
+    previous_occupancy = last_occupancy_status.get(
+        room_number
+    )
+
+    if previous_occupancy != occupancy:
+
+        success = send_occupancy(
+            room_id,
+            device_id,
+            occupancy,
+            device_key,
+        )
+
+        if success:
+            last_occupancy_status[room_number] = occupancy
+
+    else:
+        print("Occupancy unchanged. Skipping API request.")
+
+    # =================================
+    # PROCESS ASSISTANCE
+    # =================================
+
+    previous_assistance = last_assistance_status.get(
         room_number, "NONE"
     )
 
-    # Send only when assistance changes to REQUESTED
     if assistance == "REQUESTED":
 
-        if previous_status != "REQUESTED":
+        if previous_assistance != "REQUESTED":
 
             success = send_assistance(
                 room_id,
@@ -139,6 +218,7 @@ def process_message(message):
             print("Assistance already submitted")
 
     elif assistance == "NONE":
+
         last_assistance_status[room_number] = "NONE"
 
 

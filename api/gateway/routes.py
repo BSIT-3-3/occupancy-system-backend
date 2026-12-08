@@ -13,15 +13,15 @@ from database.extensions import limiter
 from services.device.heartbeat import record_heartbeat
 from services.errors import ServiceError
 from services.gateway.messages import record_gateway_occupancy
-from services.security.gateway_auth import gateway_required
-from services.security.rate_limits import DEVICE, gateway_key_func
+from api.security import device_required
+from services.security.rate_limits import DEVICE, device_key_func
 
 gateway_bp = Blueprint("gateway", __name__, url_prefix="/api/gateway")
 
 
 @gateway_bp.post("/messages")
-@limiter.limit(DEVICE, key_func=gateway_key_func)
-@gateway_required
+@limiter.limit(DEVICE, key_func=device_key_func)
+@device_required
 def receive_gateway_message():
     """Accept a forwarded occupancy event from the authenticated Gateway.
     ---
@@ -31,7 +31,7 @@ def receive_gateway_message():
       - application/json
     parameters:
       - in: header
-        name: X-Gateway-Key
+        name: X-Device-Key
         type: string
         required: true
       - in: body
@@ -61,7 +61,7 @@ def receive_gateway_message():
       400:
         description: Invalid request
       401:
-        description: Invalid Gateway credentials
+        description: Missing or invalid device credentials
       403:
         description: Device or room inactive
       409:
@@ -149,8 +149,8 @@ def receive_gateway_message():
 
 
 @gateway_bp.post("/devices/<device_id>/heartbeat")
-@limiter.limit(DEVICE, key_func=gateway_key_func)
-@gateway_required
+@limiter.limit(DEVICE, key_func=device_key_func)
+@device_required
 def gateway_device_heartbeat(device_id):
     """Record communication from a registered device forwarded by the Gateway.
     ---
@@ -162,14 +162,14 @@ def gateway_device_heartbeat(device_id):
         type: string
         required: true
       - in: header
-        name: X-Gateway-Key
+        name: X-Device-Key
         type: string
         required: true
     responses:
       200:
         description: Device marked ONLINE
       401:
-        description: Invalid Gateway credentials
+        description: Missing or invalid device credentials
       403:
         description: Device or room inactive
     """

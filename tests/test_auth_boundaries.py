@@ -14,7 +14,7 @@ def test_occupancy_history_and_changes_require_admin(unauthenticated_client):
         assert getattr(unauthenticated_client, method)(path).status_code == 401
 
 
-def test_assistance_requires_gateway_key_and_admin_for_management(
+def test_assistance_requires_device_key_and_admin_for_management(
     app, client, unauthenticated_client, occupancy_data
 ):
     payload = {
@@ -25,16 +25,16 @@ def test_assistance_requires_gateway_key_and_admin_for_management(
 
     assert unauthenticated_client.post(route, json=payload).status_code == 401
     assert unauthenticated_client.post(
-        route, json=payload, headers={"X-Gateway-Key": "incorrect"}
+        route, json=payload, headers={"X-Device-Key": "incorrect"}
     ).status_code == 401
     assert unauthenticated_client.post(
         route,
         json={**payload, "room_id": payload["room_id"] + 1},
-        headers={"X-Gateway-Key": occupancy_data["device_key"]},
-    ).status_code == 400
+        headers={"X-Device-Key": occupancy_data["device_key"]},
+    ).status_code == 403
 
     created = unauthenticated_client.post(
-        route, json=payload, headers={"X-Gateway-Key": occupancy_data["device_key"]}
+        route, json=payload, headers={"X-Device-Key": occupancy_data["device_key"]}
     )
     assert created.status_code == 201
     request_id = created.json["assistance_request_id"]
@@ -52,7 +52,7 @@ def test_assistance_requires_gateway_key_and_admin_for_management(
     ).status_code == 200
 
 
-def test_gateway_occupancy_requires_key_and_registered_active_device(
+def test_gateway_occupancy_requires_device_key_and_registered_active_device(
     app, unauthenticated_client, occupancy_data
 ):
     payload = {
@@ -65,16 +65,16 @@ def test_gateway_occupancy_requires_key_and_registered_active_device(
     route = "/api/gateway/messages"
     assert unauthenticated_client.post(route, json=payload).status_code == 401
     assert unauthenticated_client.post(
-        route, json=payload, headers={"X-Gateway-Key": "incorrect"}
+        route, json=payload, headers={"X-Device-Key": "incorrect"}
     ).status_code == 401
     assert unauthenticated_client.post(
         route,
         json={**payload, "device_id": "UNKNOWN"},
-        headers={"X-Gateway-Key": occupancy_data["device_key"]},
-    ).status_code == 404
+        headers={"X-Device-Key": occupancy_data["device_key"]},
+    ).status_code == 401
 
     accepted = unauthenticated_client.post(
-        route, json=payload, headers={"X-Gateway-Key": occupancy_data["device_key"]}
+        route, json=payload, headers={"X-Device-Key": occupancy_data["device_key"]}
     )
     assert accepted.status_code == 201
     with app.app_context():
@@ -86,5 +86,5 @@ def test_gateway_occupancy_requires_key_and_registered_active_device(
         db.session.commit()
 
     assert unauthenticated_client.post(
-        route, json=payload, headers={"X-Gateway-Key": occupancy_data["device_key"]}
+        route, json=payload, headers={"X-Device-Key": occupancy_data["device_key"]}
     ).status_code == 403

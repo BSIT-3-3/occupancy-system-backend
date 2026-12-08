@@ -3,6 +3,7 @@ from database.models.assistance_request import AssistanceRequest
 from database.models.occupancy_event import OccupancyEvent
 from database.models.room import Room
 from database.models.room_device import RoomDevice
+from services.security.device_auth import hash_device_key
 
 
 def _room_payload(room_number="101", room_name="Room 101"):
@@ -133,7 +134,7 @@ def test_room_payload_validation_and_authentication(client, unauthenticated_clie
 
 
 def test_inactive_room_rejects_new_assistance_requests(app, unauthenticated_client):
-    device_key = app.config["GATEWAY_API_KEY"]
+    device_key = "test-device-key-INACTIVE-DEVICE"
     with app.app_context():
         room = Room(
             room_number="105",
@@ -151,15 +152,16 @@ def test_inactive_room_rejects_new_assistance_requests(app, unauthenticated_clie
             )
         )
         db.session.commit()
+        app.config["DEVICE_API_KEY_HASHES"]["INACTIVE-DEVICE"] = hash_device_key(device_key)
         room_id = room.room_id
 
     response = unauthenticated_client.post(
         "/assistance-requests",
         json={"room_id": room_id, "device_id": "INACTIVE-DEVICE"},
-        headers={"X-Gateway-Key": device_key},
+        headers={"X-Device-Key": device_key},
     )
     assert response.status_code == 403
-    assert response.json == {"error": "Room is inactive"}
+    assert response.json == {"error": "Device is not registered to an active room"}
 
 
 

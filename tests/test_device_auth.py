@@ -1,10 +1,11 @@
 from database.extensions import db
 from database.models.room import Room
 from database.models.room_device import RoomDevice
+from services.security.device_auth import hash_device_key
 
 
 def test_occupancy_events_require_a_device_key(app, unauthenticated_client):
-    device_key = app.config["GATEWAY_API_KEY"]
+    device_key = "test-device-key-TEST-DEVICE"
     with app.app_context():
         room = Room(
             room_number="201",
@@ -23,6 +24,7 @@ def test_occupancy_events_require_a_device_key(app, unauthenticated_client):
             )
         )
         db.session.commit()
+        app.config["DEVICE_API_KEY_HASHES"]["TEST-DEVICE"] = hash_device_key(device_key)
         room_id = room.room_id
 
     payload = {
@@ -33,19 +35,19 @@ def test_occupancy_events_require_a_device_key(app, unauthenticated_client):
     }
     missing = unauthenticated_client.post("/api/occupancy/events", json=payload)
     assert missing.status_code == 401
-    assert missing.json == {"error": "Invalid Gateway credentials"}
+    assert missing.json == {"error": "Invalid device credentials"}
 
     invalid = unauthenticated_client.post(
         "/api/occupancy/events",
         json=payload,
-        headers={"X-Gateway-Key": "wrong-device-key"},
+        headers={"X-Device-Key": "wrong-device-key"},
     )
     assert invalid.status_code == 401
 
     accepted = unauthenticated_client.post(
         "/api/occupancy/events",
         json=payload,
-        headers={"X-Gateway-Key": device_key},
+        headers={"X-Device-Key": device_key},
     )
     assert accepted.status_code == 201
 
@@ -56,7 +58,7 @@ def test_occupancy_events_require_a_device_key(app, unauthenticated_client):
 
 
 def test_pending_device_cannot_submit_events(app, unauthenticated_client):
-    device_key = app.config["GATEWAY_API_KEY"]
+    device_key = "test-device-key-PENDING-DEVICE"
     with app.app_context():
         room = Room(
             room_number="202",
@@ -75,6 +77,7 @@ def test_pending_device_cannot_submit_events(app, unauthenticated_client):
             )
         )
         db.session.commit()
+        app.config["DEVICE_API_KEY_HASHES"]["PENDING-DEVICE"] = hash_device_key(device_key)
         room_id = room.room_id
 
     response = unauthenticated_client.post(
@@ -85,14 +88,14 @@ def test_pending_device_cannot_submit_events(app, unauthenticated_client):
             "event_type": "MOTION_DETECTED",
             "occupancy_status": "OCCUPIED",
         },
-        headers={"X-Gateway-Key": device_key},
+        headers={"X-Device-Key": device_key},
     )
     assert response.status_code == 403
     assert response.json == {"error": "Device is not registered"}
 
 
 def test_inactive_room_cannot_accept_occupancy_events(app, unauthenticated_client):
-    device_key = app.config["GATEWAY_API_KEY"]
+    device_key = "test-device-key-INACTIVE-ROOM-DEVICE"
     with app.app_context():
         room = Room(
             room_number="203",
@@ -111,6 +114,7 @@ def test_inactive_room_cannot_accept_occupancy_events(app, unauthenticated_clien
             )
         )
         db.session.commit()
+        app.config["DEVICE_API_KEY_HASHES"]["INACTIVE-ROOM-DEVICE"] = hash_device_key(device_key)
         room_id = room.room_id
 
     response = unauthenticated_client.post(
@@ -121,7 +125,7 @@ def test_inactive_room_cannot_accept_occupancy_events(app, unauthenticated_clien
             "event_type": "MOTION_DETECTED",
             "occupancy_status": "OCCUPIED",
         },
-        headers={"X-Gateway-Key": device_key},
+        headers={"X-Device-Key": device_key},
     )
     assert response.status_code == 403
-    assert response.json == {"error": "Room is inactive"}
+    assert response.json == {"error": "Device is not registered to an active room"}

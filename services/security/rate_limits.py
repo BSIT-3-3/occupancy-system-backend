@@ -1,8 +1,8 @@
 import hashlib
-import hmac
 import os
+import hashlib
 
-from flask import current_app, request
+from flask import request
 from flask_limiter.util import get_remote_address
 
 
@@ -25,10 +25,9 @@ DEVICE = _limit("RATE_LIMIT_DEVICE", "600/minute")
 ASSISTANCE = _limit("RATE_LIMIT_ASSISTANCE", "120/minute")
 
 
-def gateway_key_func():
-    """Rate-limit Gateway traffic by its credential or the client address."""
-    credential = request.headers.get("X-Gateway-Key")
-    configured = current_app.config.get("GATEWAY_API_KEY")
-    if credential and isinstance(configured, str) and hmac.compare_digest(credential, configured):
-        return "gateway:" + hashlib.sha256(credential.encode("utf-8")).hexdigest()
+def device_key_func():
+    """Rate-limit device traffic by a non-reversible credential fingerprint."""
+    credential = request.headers.get("X-Device-Key")
+    if credential:
+        return "device-key:" + hashlib.sha256(credential.encode("utf-8")).hexdigest()
     return "addr:" + get_remote_address()

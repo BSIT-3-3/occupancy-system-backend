@@ -1,4 +1,5 @@
 import os
+import json
 from datetime import timedelta
 
 from dotenv import load_dotenv
@@ -25,7 +26,20 @@ def create_app(config_override=None):
 
     app.config["SQLALCHEMY_DATABASE_URI"] = database_url
     app.config["JWT_SECRET_KEY"] = os.getenv("JWT_SECRET_KEY")
-    app.config["GATEWAY_API_KEY"] = os.getenv("GATEWAY_API_KEY")
+    try:
+        device_key_hashes = json.loads(os.getenv("DEVICE_API_KEY_HASHES", "{}"))
+    except json.JSONDecodeError as error:
+        raise RuntimeError("DEVICE_API_KEY_HASHES must be a JSON object keyed by device ID") from error
+    if not isinstance(device_key_hashes, dict) or any(
+        not isinstance(device_id, str) or not device_id.strip()
+        or not isinstance(key_hash, str) or len(key_hash) != 64
+        or any(character not in "0123456789abcdefABCDEF" for character in key_hash)
+        for device_id, key_hash in device_key_hashes.items()
+    ):
+        raise RuntimeError("DEVICE_API_KEY_HASHES must map device IDs to SHA-256 hex digests")
+    app.config["DEVICE_API_KEY_HASHES"] = {
+        device_id: key_hash.lower() for device_id, key_hash in device_key_hashes.items()
+    }
     app.config["JWT_ACCESS_TOKEN_EXPIRES"] = timedelta(minutes=15)
     app.config["JWT_REFRESH_TOKEN_EXPIRES"] = timedelta(days=7)
     app.config["AUTH_SESSION_MAX_AGE"] = timedelta(days=30)
@@ -97,7 +111,7 @@ def create_app(config_override=None):
             allow_headers=[
                 "Content-Type",
                 "Authorization",
-                "X-Gateway-Key",
+                "X-Device-Key",
             ],
             methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         )

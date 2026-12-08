@@ -5,6 +5,7 @@ from database.models.device_status_log import DeviceStatusLog
 from database.models.occupancy_event import OccupancyEvent
 from database.models.room import Room
 from database.models.room_device import RoomDevice
+from services.security.device_auth import hash_device_key
 
 
 def test_gateway_message_is_idempotent_and_updates_dashboard(
@@ -18,7 +19,7 @@ def test_gateway_message_is_idempotent_and_updates_dashboard(
         "occupancy_status": "OCCUPIED",
         "timestamp": now.isoformat(),
     }
-    headers = {"X-Gateway-Key": occupancy_data["device_key"]}
+    headers = {"X-Device-Key": occupancy_data["device_key"]}
     first = client.post("/api/gateway/messages", json=payload, headers=headers)
     repeated = client.post("/api/gateway/messages", json=payload, headers=headers)
     assert first.status_code == 201
@@ -65,7 +66,7 @@ def test_gateway_heartbeat_requires_device_key_and_validates_body(
 ):
     route = f"/api/gateway/devices/{occupancy_data['device_id']}/heartbeat"
     assert client.post(route).status_code == 401
-    headers = {"X-Gateway-Key": occupancy_data["device_key"]}
+    headers = {"X-Device-Key": occupancy_data["device_key"]}
     assert (
         client.post(route, json={"status": "ONLINE"}, headers=headers).status_code
         == 400
@@ -85,7 +86,7 @@ def test_gateway_rejects_invalid_message_and_inactive_room_command_poll(
         "occupancy_status": "OCCUPIED",
         "timestamp": "2026-12-01T10:00:00",
     }
-    headers = {"X-Gateway-Key": occupancy_data["device_key"]}
+    headers = {"X-Device-Key": occupancy_data["device_key"]}
     assert (
         client.post("/api/gateway/messages", json=payload, headers=headers).status_code
         == 400
@@ -122,14 +123,16 @@ def test_one_gateway_records_events_from_two_registered_nodes(app, client, occup
             registration_status="REGISTERED",
         ))
         db.session.commit()
+        second_key = "test-device-key-TEST-DEV-002"
+        app.config["DEVICE_API_KEY_HASHES"]["TEST-DEV-002"] = hash_device_key(second_key)
 
-    headers = {"X-Gateway-Key": app.config["GATEWAY_API_KEY"]}
     timestamp = datetime.now(UTC).isoformat()
     for device_id, status in (
         (occupancy_data["device_id"], "OCCUPIED"),
         ("TEST-DEV-002", "AVAILABLE"),
     ):
-        response = client.post("/api/gateway/messages", headers=headers, json={
+        key = occupancy_data["device_key"] if device_id == occupancy_data["device_id"] else second_key
+        response = client.post("/api/gateway/messages", headers={"X-Device-Key": key}, json={
             "gateway_id": "GW-1",
             "device_id": device_id,
             "event_type": "MOTION_DETECTED",
@@ -148,27 +151,7 @@ def test_one_gateway_records_events_from_two_registered_nodes(app, client, occup
         assert db.session.get(Room, second_room_id).occupancy_status == "AVAILABLE"
 
 
-def test_serial_bridge_preserves_node_identity(monkeypatch):
-    from api.gateway import bridge
-
-    forwarded = []
-    monkeypatch.setattr(bridge, "send_event", lambda path, payload: forwarded.append((path, payload)))
-    bridge.process_message("RX|OCCUPANCY,TEST-DEV-001,MOTION_DETECTED,OCCUPIED")
-    bridge.process_message("RX|OCCUPANCY,TEST-DEV-002,MOTION_DETECTED,AVAILABLE")
-    assert [payload["device_id"] for _, payload in forwarded] == [
-        "TEST-DEV-001", "TEST-DEV-002"
-    ]
-    assert all(path == "/api/gateway/messages" for path, _ in forwarded)
-
-
-def test_gateway_authentication_fails_closed_when_unconfigured(app, unauthenticated_client):
-    app.config["GATEWAY_API_KEY"] = None
-    response = unauthenticated_client.post("/api/gateway/messages", json={})
-    assert response.status_code == 503
-    assert response.json == {"error": "Gateway authentication is not configured"}
-
-
-def test_serial_bridge_uses_gateway_credential(monkeypatch, app):
+def test_serial_bridge_preserves_node_identity_and_device_credentials(monkeypatch):
     from api.gateway import bridge
 
     class Response:
@@ -177,11 +160,35 @@ def test_serial_bridge_uses_gateway_credential(monkeypatch, app):
         def raise_for_status(self):
             pass
 
-    sent = []
-    monkeypatch.setattr(bridge, "GATEWAY_API_KEY", app.config["GATEWAY_API_KEY"])
+    forwarded = []
+    monkeypatch.setattr(bridge, "DEVICES", {
+        "101": {"room_id": 1, "device_id": "TEST-DEV-001", "device_key": "key-001"},
+        "102": {"room_id": 2, "device_id": "TEST-DEV-002", "device_key": "key-002"},
+    })
     monkeypatch.setattr(bridge.requests, "post", lambda url, **kwargs: (
-        sent.append((url, kwargs)) or Response()
+        forwarded.append((url, kwargs)) or Response()
     ))
-    bridge.process_message("RX|OCCUPANCY,TEST-DEV-002,MOTION_DETECTED,OCCUPIED")
-    assert sent[0][1]["headers"] == {"X-Gateway-Key": app.config["GATEWAY_API_KEY"]}
-    assert sent[0][1]["json"]["device_id"] == "TEST-DEV-002"
+    bridge.last_occupancy_status.clear()
+    bridge.last_assistance_status.clear()
+    bridge.process_message("RX|STATUS|101|OCCUPIED|NONE|0")
+    bridge.process_message("RX|STATUS|102|AVAILABLE|NONE|0")
+    assert [request[1]["json"]["device_id"] for request in forwarded] == [
+        "TEST-DEV-001", "TEST-DEV-002"
+    ]
+    assert [request[1]["headers"]["X-Device-Key"] for request in forwarded] == [
+        "key-001", "key-002"
+    ]
+
+
+def test_device_authentication_fails_closed_when_device_key_is_unconfigured(
+    app, unauthenticated_client, occupancy_data
+):
+    app.config["DEVICE_API_KEY_HASHES"].pop(occupancy_data["device_id"])
+    response = unauthenticated_client.post("/api/gateway/messages", json={
+        "gateway_id": "GW-1",
+        "device_id": occupancy_data["device_id"],
+        "event_type": "MOTION_DETECTED",
+        "occupancy_status": "OCCUPIED",
+        "timestamp": datetime.now(UTC).isoformat(),
+    }, headers={"X-Device-Key": occupancy_data["device_key"]})
+    assert response.status_code == 401

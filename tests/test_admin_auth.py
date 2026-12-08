@@ -7,6 +7,7 @@ from database.extensions import db
 from database.models.role import Role
 from database.models.user import User
 from database.models.user_session import UserSession
+from api.security import validate_admin_access_token
 
 
 def test_admin_login_returns_bearer_token(client, unauthenticated_client):
@@ -41,6 +42,31 @@ def test_verify_endpoint_checks_bearer_token(client, unauthenticated_client):
     )
     assert invalid.status_code == 401
     assert invalid.json == {"error": "Invalid access token"}
+
+
+def test_shared_admin_token_validator_checks_session_and_role(app):
+    with app.app_context():
+        session = UserSession(
+            user_id=app.config["TEST_ADMIN_ID"],
+            expires_at=datetime.now(UTC) + timedelta(days=1),
+        )
+        db.session.add(session)
+        db.session.flush()
+        token = create_access_token(
+            identity=str(app.config["TEST_ADMIN_ID"]),
+            additional_claims={"sid": session.session_id},
+        )
+        db.session.commit()
+
+        user, status = validate_admin_access_token(token)
+        assert user.user_id == app.config["TEST_ADMIN_ID"]
+        assert status is None
+
+        session.revoked_at = datetime.now(UTC)
+        db.session.commit()
+        user, status = validate_admin_access_token(token)
+        assert user is None
+        assert status == 401
 
 
 def test_admin_endpoints_require_a_valid_unexpired_token(app, unauthenticated_client):

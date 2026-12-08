@@ -19,7 +19,7 @@ def _create_request(unauthenticated_client, occupancy_data):
             "device_id": occupancy_data["device_id"],
             "remarks": "Device-reported assistance event",
         },
-        headers={"X-Gateway-Key": occupancy_data["device_key"]},
+        headers={"X-Device-Key": occupancy_data["device_key"]},
     )
     assert response.status_code == 201
     return response.json

@@ -8,7 +8,7 @@ from api.responses import (
     service_error_response,
     success_response,
 )
-from api.security import admin_required
+from api.security import admin_required, device_required
 from database.extensions import limiter
 from services.device.heartbeat import record_heartbeat
 from services.device.monitoring import (
@@ -20,8 +20,7 @@ from services.device.monitoring import (
     serialize_status_history,
 )
 from services.errors import ServiceError
-from services.security.gateway_auth import gateway_required
-from services.security.rate_limits import DEVICE, READ, gateway_key_func
+from services.security.rate_limits import DEVICE, READ, device_key_func
 
 device_monitoring_bp = Blueprint(
     "device_monitoring", __name__, url_prefix="/api/device-monitoring"
@@ -29,8 +28,8 @@ device_monitoring_bp = Blueprint(
 
 
 @device_monitoring_bp.post("/heartbeat")
-@limiter.limit(DEVICE, key_func=gateway_key_func)
-@gateway_required
+@limiter.limit(DEVICE, key_func=device_key_func)
+@device_required
 def receive_heartbeat():
     """Accept a heartbeat from a registered Room Node.
     ---
@@ -51,10 +50,10 @@ def receive_heartbeat():
               maxLength: 20
               example: DEV001
       - in: header
-        name: X-Gateway-Key
+        name: X-Device-Key
         type: string
         required: true
-        description: Shared Gateway credential
+        description: Credential provisioned for the device_id in this request
     responses:
       200:
         description: Heartbeat accepted; current status is ONLINE
@@ -72,7 +71,7 @@ def receive_heartbeat():
       400:
         description: Invalid request body
       401:
-        description: Gateway credentials are invalid
+        description: Missing or invalid device credentials
       403:
         description: Device is not registered or its room is inactive
       500:

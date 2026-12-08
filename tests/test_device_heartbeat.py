@@ -4,12 +4,13 @@ from database.extensions import db
 from database.models.device_status_log import DeviceStatusLog
 from database.models.room import Room
 from database.models.room_device import RoomDevice
+from services.security.device_auth import hash_device_key
 
 
 def _register_device(
     app, *, device_id="HEARTBEAT-DEVICE", status="REGISTERED", room_active=True
 ):
-    key = app.config["GATEWAY_API_KEY"]
+    key = "test-device-key-" + device_id
     with app.app_context():
         room = Room(
             room_number=f"{100 + db.session.query(Room).count()}",
@@ -28,6 +29,7 @@ def _register_device(
             )
         )
         db.session.commit()
+        app.config["DEVICE_API_KEY_HASHES"][device_id] = hash_device_key(key)
     return key
 
 
@@ -39,7 +41,7 @@ def test_registered_device_heartbeat_sets_online_and_records_transition(
     response = unauthenticated_client.post(
         "/api/device-monitoring/heartbeat",
         json={"device_id": "HEARTBEAT-DEVICE"},
-        headers={"X-Gateway-Key": key},
+        headers={"X-Device-Key": key},
     )
 
     assert response.status_code == 200
@@ -62,7 +64,7 @@ def test_repeated_online_heartbeats_do_not_duplicate_history(
     app, unauthenticated_client
 ):
     key = _register_device(app)
-    headers = {"X-Gateway-Key": key}
+    headers = {"X-Device-Key": key}
     payload = {"device_id": "HEARTBEAT-DEVICE"}
 
     first = unauthenticated_client.post(
@@ -83,11 +85,11 @@ def test_unknown_device_heartbeat_is_rejected(app, unauthenticated_client):
     response = unauthenticated_client.post(
         "/api/device-monitoring/heartbeat",
         json={"device_id": "UNKNOWN"},
-        headers={"X-Gateway-Key": "unknown-secret"},
+        headers={"X-Device-Key": "unknown-secret"},
     )
 
     assert response.status_code == 401
-    assert response.json == {"error": "Invalid Gateway credentials"}
+    assert response.json == {"error": "Invalid device credentials"}
 
 
 def test_inactive_device_and_inactive_room_heartbeats_are_rejected(
@@ -101,12 +103,12 @@ def test_inactive_device_and_inactive_room_heartbeats_are_rejected(
     pending = unauthenticated_client.post(
         "/api/device-monitoring/heartbeat",
         json={"device_id": "PENDING-DEVICE"},
-        headers={"X-Gateway-Key": pending_key},
+        headers={"X-Device-Key": pending_key},
     )
     inactive_room = unauthenticated_client.post(
         "/api/device-monitoring/heartbeat",
         json={"device_id": "INACTIVE-ROOM-DEVICE"},
-        headers={"X-Gateway-Key": inactive_room_key},
+        headers={"X-Device-Key": inactive_room_key},
     )
 
     assert pending.status_code == inactive_room.status_code == 403
@@ -131,7 +133,7 @@ def test_offline_device_heartbeat_records_online_transition(
     response = unauthenticated_client.post(
         "/api/device-monitoring/heartbeat",
         json={"device_id": "OFFLINE-DEVICE"},
-        headers={"X-Gateway-Key": key},
+        headers={"X-Device-Key": key},
     )
 
     assert response.status_code == 200
@@ -148,7 +150,7 @@ def test_status_endpoints_return_current_status_and_history(app, client):
     heartbeat = client.post(
         "/api/device-monitoring/heartbeat",
         json={"device_id": "READ-DEVICE"},
-        headers={"X-Gateway-Key": key},
+        headers={"X-Device-Key": key},
     )
     assert heartbeat.status_code == 200
 

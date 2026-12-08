@@ -29,7 +29,7 @@ def test_event_logs_page_filter_and_avoid_gateway_retry_duplicates(
         "occupancy_status": "OCCUPIED",
         "timestamp": datetime.now(UTC).isoformat(),
     }
-    headers = {"X-Gateway-Key": occupancy_data["device_key"]}
+    headers = {"X-Device-Key": occupancy_data["device_key"]}
     assert (
         unauthenticated_client.post(
             "/api/gateway/messages", json=payload, headers=headers
@@ -71,7 +71,7 @@ def test_event_logs_page_filter_and_avoid_gateway_retry_duplicates(
         unauthenticated_client.post(
             "/api/gateway/messages",
             json=payload,
-            headers={"X-Gateway-Key": "invalid"},
+            headers={"X-Device-Key": "invalid"},
         ).status_code
         == 401
     )
@@ -147,7 +147,7 @@ def test_emergency_delivery_changes_and_system_errors_are_logged(
         f"/api/gateway/devices/{occupancy_data['device_id']}"
         f"/emergency-broadcasts/{broadcast_id}/dispatch"
     )
-    headers = {"X-Gateway-Key": occupancy_data["device_key"]}
+    headers = {"X-Device-Key": occupancy_data["device_key"]}
     for _ in range(2):
         assert unauthenticated_client.post(url, headers=headers).status_code == 200
     assert [

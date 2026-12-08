@@ -1,6 +1,9 @@
 from database.extensions import db
 from database.models.room import Room
 from database.models.room_device import RoomDevice
+from services.security.device_auth import hash_device_key
+
+DEVICE_KEYS = {"DEV101": "test-device-key-DEV101", "DEV102": "test-device-key-DEV102"}
 
 
 def _seed(app):
@@ -21,6 +24,9 @@ def _seed(app):
                 )
             )
         db.session.commit()
+        app.config["DEVICE_API_KEY_HASHES"].update({
+            device_id: hash_device_key(key) for device_id, key in DEVICE_KEYS.items()
+        })
         return [room.room_id for room in rooms]
 
 
@@ -49,7 +55,7 @@ def test_confirmation_recipients_and_gateway_delivery(
     pending_url = "/api/gateway/devices/DEV102/emergency-broadcasts/pending"
     unauthorized = unauthenticated_client.get(pending_url)
     assert unauthorized.status_code == 401
-    headers = {"X-Gateway-Key": app.config["GATEWAY_API_KEY"]}
+    headers = {"X-Device-Key": DEVICE_KEYS["DEV102"]}
     pending = unauthenticated_client.get(pending_url, headers=headers)
     assert pending.status_code == 200
     assert pending.json["items"] == [

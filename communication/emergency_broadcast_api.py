@@ -20,14 +20,6 @@ def admin_required(fn):
     return wrapper
 
 
-def gateway_required(fn):
-    @wraps(fn)
-    def wrapper(*args, **kwargs):
-        # TODO: Authenticate the Central LoRa Gateway.
-        return fn(*args, **kwargs)
-    return wrapper
-
-
 class EmergencyBroadcast(db.Model):
     __tablename__ = "emergency_broadcast"
 
@@ -196,7 +188,6 @@ def create_broadcast():
 # Returns each pending message with its target room identity, then marks it
 # DISPATCHED when handed to the Gateway.
 @emergency_bp.route("/gateway/emergency-broadcasts/pending", methods=["GET"])
-@gateway_required
 def get_pending_broadcasts():
     try:
         targets = (
@@ -238,7 +229,6 @@ def get_pending_broadcasts():
     "/gateway/emergency-broadcast-targets/<int:target_id>/status",
     methods=["PATCH"],
 )
-@gateway_required
 def update_target_status(target_id):
     if not request.is_json:
         return error("Content-Type must be application/json.", 415)

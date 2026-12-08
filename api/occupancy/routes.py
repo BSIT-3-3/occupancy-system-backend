@@ -2,7 +2,7 @@ from flask import Blueprint, current_app, request
 from sqlalchemy.exc import SQLAlchemyError
 
 from api.responses import error_response, success_response
-from api.security import admin_required
+from api.security import admin_required, device_required
 from database.extensions import db, limiter
 from database.models.occupancy_event import OccupancyEvent
 from database.models.room import Room
@@ -17,8 +17,7 @@ from services.errors import (
 from services.occupancy.events import (
     create_occupancy_event as record_occupancy_event,
 )
-from services.security.gateway_auth import gateway_required
-from services.security.rate_limits import DEVICE, gateway_key_func
+from services.security.rate_limits import DEVICE, device_key_func
 
 occupancy_bp = Blueprint("occupancy", __name__, url_prefix="/api/occupancy")
 
@@ -52,8 +51,8 @@ def handle_service_error(error):
 
 # POST: CREATE A NEW OCCUPANCY EVENT
 @occupancy_bp.post("/events")
-@limiter.limit(DEVICE, key_func=gateway_key_func)
-@gateway_required
+@limiter.limit(DEVICE, key_func=device_key_func)
+@device_required
 def create_occupancy_event():
     """
     Record an occupancy event.
@@ -86,17 +85,17 @@ def create_occupancy_event():
               enum: [AVAILABLE, OCCUPIED]
               example: OCCUPIED
       - in: header
-        name: X-Gateway-Key
+        name: X-Device-Key
         type: string
         required: true
-        description: Shared Gateway credential
+        description: Credential provisioned for device_id
     responses:
       201:
         description: Occupancy event recorded successfully
       400:
         description: Invalid request or field values
       401:
-        description: Invalid Gateway credentials
+        description: Missing or invalid device credentials
       403:
         description: Inactive device
       404:
