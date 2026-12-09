@@ -46,15 +46,24 @@ def authorize_connection(sid):
         return False
 
     app = connection["app"]
+    status = None
     try:
         with app.app_context():
             db.session.expire_all()
-            user, _status = validate_admin_access_token(connection["token"])
-    except Exception:
-        app.logger.warning("Socket.IO authorization recheck failed")
+            user, status = validate_admin_access_token(connection["token"])
+    except Exception as error:
+        app.logger.warning(
+            "Socket.IO authorization recheck failed: type=%s",
+            type(error).__name__,
+        )
         user = None
 
     if user is None:
+        if app.config.get("REALTIME_DIAGNOSTICS"):
+            app.logger.info(
+                "Socket.IO connection authorization expired or revoked: status=%s",
+                status if status is not None else "error",
+            )
         _disconnect_socket(sid)
         unregister_connection(sid)
         return False

@@ -1,9 +1,15 @@
+import os
+
 from flasgger import Swagger
 
 from api import register_blueprints
 from cli import register_cli_commands
 from database import create_app
 from database.extensions import socketio
+from services.device.reconciliation_worker import (
+    start_reconciliation_worker,
+    stop_reconciliation_worker,
+)
 
 app = create_app()
 
@@ -29,4 +35,15 @@ swagger_template = {
 swagger = Swagger(app, template=swagger_template)
 
 if __name__ == "__main__":
-    socketio.run(app, debug=False)
+    # The factory remains side-effect free for CLI, migrations, and tests.
+    # If debug reload is enabled later, start only in Werkzeug's serving child.
+    is_reloader_child = os.environ.get("WERKZEUG_RUN_MAIN", "true").lower() == "true"
+    worker_started = False
+    try:
+        if is_reloader_child:
+            start_reconciliation_worker(app)
+            worker_started = True
+        socketio.run(app, debug=False)
+    finally:
+        if worker_started:
+            stop_reconciliation_worker(app)

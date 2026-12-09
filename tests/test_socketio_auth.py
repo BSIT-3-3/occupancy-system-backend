@@ -108,11 +108,13 @@ def test_non_admin_account_is_rejected(app):
 
 def test_connected_socket_is_closed_after_token_expiration(app):
     app.config["SOCKETIO_AUTH_CHECK_INTERVAL"] = 0.05
-    token = _token(app, expires_delta=timedelta(seconds=1))
+    # Leave enough time for test-database setup and the connect handshake before
+    # exercising expiration; a one-second token could expire before connection.
+    token = _token(app, expires_delta=timedelta(seconds=5))
     client = _socket(app, token)
     assert client.is_connected()
 
-    deadline = time.monotonic() + 2
+    deadline = time.monotonic() + 7
     while _sid(client) is not None and time.monotonic() < deadline:
         time.sleep(0.05)
 

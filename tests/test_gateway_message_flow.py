@@ -1,7 +1,9 @@
 from datetime import UTC, datetime, timedelta
+import time
 
 from database.extensions import db
 from database.models.device_status_log import DeviceStatusLog
+from database.models.notification import Notification
 from database.models.occupancy_event import OccupancyEvent
 from database.models.room import Room
 from database.models.room_device import RoomDevice
@@ -172,12 +174,148 @@ def test_serial_bridge_preserves_node_identity_and_device_credentials(monkeypatc
     bridge.last_assistance_status.clear()
     bridge.process_message("RX|STATUS|101|OCCUPIED|NONE|0")
     bridge.process_message("RX|STATUS|102|AVAILABLE|NONE|0")
-    assert [request[1]["json"]["device_id"] for request in forwarded] == [
-        "TEST-DEV-001", "TEST-DEV-002"
+    heartbeats = [item for item in forwarded if item[0].endswith("/heartbeat")]
+    occupancy = [item for item in forwarded if item[0] == bridge.OCCUPANCY_API_URL]
+    assert [item[0] for item in heartbeats] == [
+        f"{bridge.HEARTBEAT_API_URL}/TEST-DEV-001/heartbeat",
+        f"{bridge.HEARTBEAT_API_URL}/TEST-DEV-002/heartbeat",
     ]
-    assert [request[1]["headers"]["X-Device-Key"] for request in forwarded] == [
+    assert [item[1]["headers"]["X-Device-Key"] for item in heartbeats] == [
         "key-001", "key-002"
     ]
+    assert all("json" not in item[1] and item[1]["timeout"] == 5 for item in heartbeats)
+    assert [request[1]["json"]["device_id"] for request in occupancy] == [
+        "TEST-DEV-001", "TEST-DEV-002"
+    ]
+    assert [request[1]["headers"]["X-Device-Key"] for request in occupancy] == [
+        "key-001", "key-002"
+    ]
+
+
+def test_valid_unchanged_status_still_heartbeats_but_suppresses_duplicate_operations(
+    app, client, occupancy_data, monkeypatch
+):
+    from api.gateway import bridge
+    import requests
+
+    class ClientResponse:
+        def __init__(self, response):
+            self.status_code = response.status_code
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise requests.HTTPError(response=self)
+
+    forwarded = []
+
+    def post(url, **kwargs):
+        forwarded.append((url, kwargs))
+        client_kwargs = dict(kwargs)
+        client_kwargs.pop("timeout", None)
+        return ClientResponse(client.post(url, **client_kwargs))
+
+    monkeypatch.setattr(bridge.requests, "post", post)
+    monkeypatch.setattr(bridge, "DEVICES", {
+        "101": {
+            "room_id": occupancy_data["room_id"],
+            "device_id": occupancy_data["device_id"],
+            "device_key": occupancy_data["device_key"],
+        }
+    })
+    monkeypatch.setattr(bridge, "last_occupancy_status", {})
+    monkeypatch.setattr(bridge, "last_assistance_status", {})
+
+    frame = "RX|STATUS|101|OCCUPIED|REQUESTED|0"
+    bridge.process_message(frame)
+    with app.app_context():
+        first_timestamp = db.session.get(
+            RoomDevice, occupancy_data["device_id"]
+        ).last_communication_at
+    time.sleep(0.002)
+    bridge.process_message(frame)
+
+    heartbeat_url = f"{bridge.HEARTBEAT_API_URL}/{occupancy_data['device_id']}/heartbeat"
+    heartbeats = [item for item in forwarded if item[0] == heartbeat_url]
+    occupancy = [item for item in forwarded if item[0] == bridge.OCCUPANCY_API_URL]
+    assistance = [item for item in forwarded if item[0] == bridge.ASSISTANCE_API_URL]
+    assert len(heartbeats) == 2
+    assert all(item[1]["headers"] == {"X-Device-Key": occupancy_data["device_key"]}
+               for item in heartbeats)
+    assert len(occupancy) == len(assistance) == 1
+    with app.app_context():
+        device = db.session.get(RoomDevice, occupancy_data["device_id"])
+        assert device.current_status == "ONLINE"
+        assert device.last_communication_at > first_timestamp
+        assert db.session.query(DeviceStatusLog).filter_by(
+            device_id=device.device_id
+        ).count() == 1
+        assert db.session.query(Notification).filter_by(
+            notification_type="DEVICE_ONLINE"
+        ).count() == 1
+        assert db.session.query(OccupancyEvent).filter_by(
+            device_id=device.device_id
+        ).count() == 1
+
+
+def test_invalid_or_unmapped_simulator_packets_do_not_heartbeat(monkeypatch):
+    import importlib
+
+    from api.gateway import bridge
+    import node_simulator
+
+    monkeypatch.setattr(
+        bridge.serial,
+        "Serial",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("Simulator import must not open serial hardware")
+        ),
+    )
+    node_simulator = importlib.reload(node_simulator)
+    assert callable(node_simulator.process_message)
+    calls = []
+    monkeypatch.setattr(bridge.requests, "post", lambda *args, **kwargs: calls.append(args))
+    monkeypatch.setattr(bridge, "DEVICES", {
+        "101": {"room_id": 1, "device_id": "TEST-DEV-001", "device_key": "key"}
+    })
+    bridge.process_message("RX|STATUS|101|INVALID|NONE|0")
+    bridge.process_message("RX|STATUS|999|AVAILABLE|NONE|0")
+    bridge.process_message("RX|STATUS|101|AVAILABLE|NONE")
+    assert calls == []
+
+
+def test_heartbeat_failure_does_not_block_occupancy_or_assistance(monkeypatch):
+    from api.gateway import bridge
+    import requests
+
+    calls = []
+
+    class Response:
+        status_code = 201
+
+        def raise_for_status(self):
+            pass
+
+    def post(url, **kwargs):
+        calls.append(url)
+        if url.endswith("/heartbeat"):
+            raise requests.Timeout("heartbeat timeout")
+        return Response()
+
+    monkeypatch.setattr(bridge.requests, "post", post)
+    monkeypatch.setattr(bridge, "DEVICES", {
+        "101": {"room_id": 1, "device_id": "TEST-DEV-001", "device_key": "key"}
+    })
+    monkeypatch.setattr(bridge, "last_occupancy_status", {})
+    monkeypatch.setattr(bridge, "last_assistance_status", {})
+    bridge.process_message("RX|STATUS|101|OCCUPIED|REQUESTED|0")
+
+    assert calls == [
+        f"{bridge.HEARTBEAT_API_URL}/TEST-DEV-001/heartbeat",
+        bridge.OCCUPANCY_API_URL,
+        bridge.ASSISTANCE_API_URL,
+    ]
+    assert bridge.last_occupancy_status["101"] == "OCCUPIED"
+    assert bridge.last_assistance_status["101"] == "REQUESTED"
 
 
 def test_device_authentication_fails_closed_when_device_key_is_unconfigured(

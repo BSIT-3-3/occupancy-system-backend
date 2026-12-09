@@ -65,7 +65,14 @@ def _publish_admin_event(event_name, data, event_id):
         _log_failure(event_name, event_id, error)
         return False
 
-    if not recipients:
+    authorized_recipients = [sid for sid in recipients if authorize_connection(sid)]
+    _logger.info(
+        "Socket.IO publish attempt: event=%s event_id=%s authorized_recipients=%d",
+        event_name,
+        event_id,
+        len(authorized_recipients),
+    )
+    if not authorized_recipients:
         _logger.debug(
             "Socket.IO event has no connected administrators: event=%s event_id=%s",
             event_name,
@@ -74,10 +81,8 @@ def _publish_admin_event(event_name, data, event_id):
         return False
 
     delivered_all = True
-    for sid in recipients:
-        if not authorize_connection(sid):
-            delivered_all = False
-            continue
+    emitted = 0
+    for sid in authorized_recipients:
         try:
             socketio.emit(
                 event_name,
@@ -85,9 +90,16 @@ def _publish_admin_event(event_name, data, event_id):
                 to=sid,
                 namespace=SOCKET_NAMESPACE,
             )
+            emitted += 1
         except Exception as error:
             _log_failure(event_name, event_id, error)
             delivered_all = False
+    _logger.info(
+        "Socket.IO publish completed: event=%s event_id=%s emitted=%d",
+        event_name,
+        event_id,
+        emitted,
+    )
     return delivered_all
 
 

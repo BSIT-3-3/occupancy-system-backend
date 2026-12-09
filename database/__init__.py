@@ -1,5 +1,7 @@
 import os
 import json
+import logging
+import math
 from datetime import timedelta
 
 from dotenv import load_dotenv
@@ -54,6 +56,15 @@ def create_app(config_override=None):
     if heartbeat_timeout_seconds <= 0:
         raise RuntimeError("DEVICE_HEARTBEAT_TIMEOUT_SECONDS must be a positive integer")
     app.config["DEVICE_HEARTBEAT_TIMEOUT_SECONDS"] = heartbeat_timeout_seconds
+    try:
+        reconciliation_interval = float(
+            os.getenv("DEVICE_RECONCILIATION_INTERVAL_SECONDS", "30")
+        )
+    except ValueError as error:
+        raise RuntimeError(
+            "DEVICE_RECONCILIATION_INTERVAL_SECONDS must be a positive number"
+        ) from error
+    app.config["DEVICE_RECONCILIATION_INTERVAL_SECONDS"] = reconciliation_interval
     app.config["RATELIMIT_STORAGE_URI"] = os.getenv(
         "RATE_LIMIT_STORAGE_URI", "memory://"
     )
@@ -76,6 +87,20 @@ def create_app(config_override=None):
 
     if config_override:
         app.config.update(config_override)
+
+    try:
+        reconciliation_interval = float(
+            app.config["DEVICE_RECONCILIATION_INTERVAL_SECONDS"]
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        raise RuntimeError(
+            "DEVICE_RECONCILIATION_INTERVAL_SECONDS must be a positive number"
+        ) from error
+    if not math.isfinite(reconciliation_interval) or reconciliation_interval <= 0:
+        raise RuntimeError(
+            "DEVICE_RECONCILIATION_INTERVAL_SECONDS must be a positive number"
+        )
+    app.config["DEVICE_RECONCILIATION_INTERVAL_SECONDS"] = reconciliation_interval
 
     socket_origins = app.config.get(
         "SOCKETIO_ALLOWED_ORIGINS",
@@ -107,6 +132,12 @@ def create_app(config_override=None):
             "SOCKETIO_AUTH_CHECK_INTERVAL must be a positive number"
         )
     app.config["SOCKETIO_AUTH_CHECK_INTERVAL"] = auth_check_interval
+    app.config["REALTIME_DIAGNOSTICS"] = (
+        os.getenv("REALTIME_DIAGNOSTICS", "false").strip().lower() == "true"
+    )
+    if app.config["REALTIME_DIAGNOSTICS"]:
+        app.logger.setLevel(logging.INFO)
+        logging.getLogger("realtime").setLevel(logging.INFO)
 
     jwt_secret = app.config.get("JWT_SECRET_KEY")
     if not isinstance(jwt_secret, str) or len(jwt_secret) < 32:

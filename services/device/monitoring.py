@@ -17,7 +17,7 @@ def reconcile_offline_devices(timeout_seconds, *, now=None):
     cutoff = now - timedelta(seconds=timeout_seconds)
     changed = 0
     try:
-        devices = (
+        stale_device_ids = (
             db.session.query(RoomDevice)
             .filter(
                 RoomDevice.current_status == "ONLINE",
@@ -25,13 +25,33 @@ def reconcile_offline_devices(timeout_seconds, *, now=None):
                 RoomDevice.last_communication_at <= cutoff,
                 RoomDevice.registration_status == "REGISTERED",
             )
-            .with_for_update()
+            .filter(RoomDevice.room.has(Room.is_active.is_(True)))
+            .with_entities(RoomDevice.device_id)
             .all()
         )
-        for device in devices:
-            if device.room is None or not device.room.is_active:
+        for (device_id,) in stale_device_ids:
+            # Recheck staleness as part of the write. A heartbeat that commits
+            # after candidate selection updates last_communication_at and makes
+            # this conditional update a no-op instead of being overwritten.
+            updated = (
+                db.session.query(RoomDevice)
+                .filter(
+                    RoomDevice.device_id == device_id,
+                    RoomDevice.current_status == "ONLINE",
+                    RoomDevice.last_communication_at.is_not(None),
+                    RoomDevice.last_communication_at <= cutoff,
+                    RoomDevice.registration_status == "REGISTERED",
+                    RoomDevice.room.has(Room.is_active.is_(True)),
+                )
+                .update(
+                    {RoomDevice.current_status: "OFFLINE"},
+                    synchronize_session=False,
+                )
+            )
+            if updated != 1:
                 continue
-            device.current_status = "OFFLINE"
+            db.session.expire_all()
+            device = db.session.get(RoomDevice, device_id)
             status_log = DeviceStatusLog(
                 device_id=device.device_id,
                 previous_status="ONLINE",

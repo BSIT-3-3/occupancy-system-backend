@@ -18,6 +18,7 @@ BASE_URL = os.getenv("BACKEND_URL", "http://127.0.0.1:5000").rstrip("/")
 
 ASSISTANCE_API_URL = f"{BASE_URL}/assistance-requests"
 OCCUPANCY_API_URL = f"{BASE_URL}/api/occupancy/events"
+HEARTBEAT_API_URL = f"{BASE_URL}/api/gateway/devices"
 
 DEVICES = {
     "101": {
@@ -125,6 +126,29 @@ def send_occupancy(room_id, device_id, occupancy, device_key):
 
 
 # =====================================
+# SEND DEVICE HEARTBEAT
+# =====================================
+
+def send_heartbeat(device_id, device_key):
+    """Record communication from one mapped device through its own credential."""
+    if not device_key:
+        print(f"No device credential is configured for {device_id}")
+        return False
+
+    endpoint = f"{HEARTBEAT_API_URL}/{device_id}/heartbeat"
+    headers = {"X-Device-Key": device_key}
+    try:
+        response = requests.post(endpoint, headers=headers, timeout=5)
+        response.raise_for_status()
+        print(f"Heartbeat recorded: {device_id}")
+        return True
+    except requests.RequestException as error:
+        status = error.response.status_code if error.response is not None else "unavailable"
+        print(f"Heartbeat request failed for {device_id}: HTTP {status}")
+        return False
+
+
+# =====================================
 # PROCESS LORA MESSAGE
 # =====================================
 
@@ -169,6 +193,10 @@ def process_message(message):
     print(f"Assistance: {assistance}")
     print(f"Emergency: {emergency}")
     print("------------------------------")
+
+    # Every valid packet confirms device connectivity, even when its reported
+    # occupancy and assistance states have not changed.
+    send_heartbeat(device_id, device_key)
 
     # =================================
     # PROCESS OCCUPANCY
