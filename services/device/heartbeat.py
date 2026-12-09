@@ -7,6 +7,9 @@ from database.models.device_status_log import DeviceStatusLog
 from services.activity_log.logs import add_log
 from services.errors import InactiveDeviceError
 from services.notification.notifications import add_notification
+from realtime.event_names import DEVICE_STATUS_CHANGED
+from realtime.publisher import publish_admin_event
+from services.device.monitoring import build_device_status_changed_payload
 from services.security.device_auth import get_registered_device
 
 
@@ -20,6 +23,7 @@ def record_heartbeat(device_id):
         now = datetime.now(UTC)
         previous_status = device.current_status
         device.last_communication_at = now
+        event_data = None
 
         if previous_status != "ONLINE":
             device.current_status = "ONLINE"
@@ -32,6 +36,7 @@ def record_heartbeat(device_id):
             )
             db.session.add(status_log)
             db.session.flush()
+            event_data = build_device_status_changed_payload(device, status_log)
             add_log(
                 category="EVENT",
                 event_type="DEVICE_ONLINE",
@@ -51,6 +56,8 @@ def record_heartbeat(device_id):
             )
 
         db.session.commit()
+        if event_data is not None:
+            publish_admin_event(DEVICE_STATUS_CHANGED, event_data)
         return device
     except SQLAlchemyError:
         db.session.rollback()

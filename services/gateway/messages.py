@@ -9,7 +9,8 @@ from services.activity_log.logs import add_log
 from services.errors import ConflictError, InactiveRoomError, NotFoundError
 from services.notification.notifications import add_notification
 from services.occupancy.events import build_occupancy_changed_payload
-from realtime.event_names import OCCUPANCY_CHANGED
+from services.device.monitoring import build_device_status_changed_payload
+from realtime.event_names import DEVICE_STATUS_CHANGED, OCCUPANCY_CHANGED
 from realtime.publisher import publish_admin_event
 from services.security.device_auth import get_registered_device
 
@@ -47,6 +48,7 @@ def record_gateway_occupancy(data):
         now = datetime.now(UTC)
         previous_status = device.current_status
         device.last_communication_at = now
+        device_status_event_data = None
         if previous_status != "ONLINE":
             device.current_status = "ONLINE"
             status_log = DeviceStatusLog(
@@ -58,6 +60,9 @@ def record_gateway_occupancy(data):
             )
             db.session.add(status_log)
             db.session.flush()
+            device_status_event_data = build_device_status_changed_payload(
+                device, status_log
+            )
             add_log(
                 category="EVENT",
                 event_type="DEVICE_ONLINE",
@@ -135,6 +140,8 @@ def record_gateway_occupancy(data):
         db.session.commit()
         if occupancy_event_data is not None:
             publish_admin_event(OCCUPANCY_CHANGED, occupancy_event_data)
+        if device_status_event_data is not None:
+            publish_admin_event(DEVICE_STATUS_CHANGED, device_status_event_data)
         return existing, is_duplicate
     except SQLAlchemyError:
         db.session.rollback()

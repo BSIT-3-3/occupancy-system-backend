@@ -182,6 +182,12 @@ def test_offline_device_recovers_through_existing_heartbeat(file_app):
 def test_concurrent_heartbeat_and_reconciliation_leave_fresh_device_online(file_app):
     from services.device.monitoring import reconcile_offline_devices
 
+    if file_app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite:"):
+        pytest.skip(
+            "SQLite does not implement SELECT FOR UPDATE; run this race test "
+            "against an isolated PostgreSQL test database."
+        )
+
     _add_devices(file_app)
     barrier = threading.Barrier(3)
     errors = []

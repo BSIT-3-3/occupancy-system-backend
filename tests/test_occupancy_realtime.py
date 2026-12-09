@@ -6,7 +6,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from database.extensions import db, socketio
 from database.models.occupancy_event import OccupancyEvent
 from database.models.room import Room
-from realtime.event_names import OCCUPANCY_CHANGED
+from realtime.event_names import DEVICE_STATUS_CHANGED, OCCUPANCY_CHANGED
 from services.security.device_auth import hash_device_key
 
 
@@ -55,9 +55,17 @@ def _assert_occupancy_event(
     socket_client, occupancy_data, previous, current, expected_event_id
 ):
     received = socket_client.get_received()
-    assert len(received) == 1
-    assert received[0]["name"] == OCCUPANCY_CHANGED
-    payload = received[0]["args"][0]
+    occupancy_events = [item for item in received if item["name"] == OCCUPANCY_CHANGED]
+    device_events = [item for item in received if item["name"] == DEVICE_STATUS_CHANGED]
+    assert len(occupancy_events) == 1
+    assert len(device_events) <= 1
+    if device_events:
+        status_data = device_events[0]["args"][0]["data"]
+        assert status_data["device_id"] == occupancy_data["device_id"]
+        assert status_data["previous_status"] == "UNKNOWN"
+        assert status_data["current_status"] == "ONLINE"
+        assert status_data["reason"] == "GATEWAY_MESSAGE"
+    payload = occupancy_events[0]["args"][0]
     assert payload["schema_version"] == 1
     assert payload["data"] == {
         "room_id": occupancy_data["room_id"],
@@ -118,7 +126,11 @@ def test_unchanged_or_duplicate_occupancy_reports_do_not_publish(
 
     first = _submit(source, client, occupancy_data, "OCCUPIED", report_time)
     assert first.status_code == 201
-    assert len(socket_client.get_received()) == 1
+    first_events = socket_client.get_received()
+    assert sum(item["name"] == OCCUPANCY_CHANGED for item in first_events) == 1
+    assert sum(item["name"] == DEVICE_STATUS_CHANGED for item in first_events) == (
+        0 if source == "direct" else 1
+    )
 
     repeated = _submit(source, client, occupancy_data, "OCCUPIED", report_time)
     assert repeated.status_code == (201 if source == "direct" else 200)

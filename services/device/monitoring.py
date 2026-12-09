@@ -9,6 +9,31 @@ from database.models.room import Room
 from database.models.room_device import RoomDevice
 from services.activity_log.logs import add_log
 from services.notification.notifications import add_notification
+from realtime.event_names import DEVICE_STATUS_CHANGED
+from realtime.publisher import publish_admin_event
+
+
+def build_device_status_changed_payload(device, status_log):
+    """Serialize one persisted device connectivity transition for realtime clients."""
+
+    def utc_isoformat(value):
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=UTC)
+        return value.astimezone(UTC).isoformat()
+
+    return {
+        "device_id": device.device_id,
+        "room_id": device.room_id,
+        "room_number": device.room.room_number,
+        "previous_status": status_log.previous_status,
+        "current_status": status_log.new_status,
+        "last_communication_at": utc_isoformat(device.last_communication_at),
+        "changed_at": utc_isoformat(status_log.changed_at),
+        "reason": status_log.reason,
+        "device_status_id": status_log.device_status_id,
+    }
 
 
 def reconcile_offline_devices(timeout_seconds, *, now=None):
@@ -16,6 +41,7 @@ def reconcile_offline_devices(timeout_seconds, *, now=None):
     now = now or datetime.now(UTC)
     cutoff = now - timedelta(seconds=timeout_seconds)
     changed = 0
+    event_data_list = []
     try:
         stale_device_ids = (
             db.session.query(RoomDevice)
@@ -78,8 +104,13 @@ def reconcile_offline_devices(timeout_seconds, *, now=None):
                 room_id=device.room_id,
                 message=f"Device {device.device_id} is offline",
             )
+            event_data_list.append(
+                build_device_status_changed_payload(device, status_log)
+            )
             changed += 1
         db.session.commit()
+        for event_data in event_data_list:
+            publish_admin_event(DEVICE_STATUS_CHANGED, event_data)
         return changed
     except SQLAlchemyError:
         db.session.rollback()

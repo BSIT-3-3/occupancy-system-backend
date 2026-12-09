@@ -67,7 +67,12 @@ def register_cli_commands(app):
 
     @app.cli.command("reconcile-device-status")
     def reconcile_device_status():
-        """Mark registered devices offline after their heartbeat timeout."""
+        """Mark registered devices offline after their heartbeat timeout.
+
+        This standalone CLI process has no connected Socket.IO administrator
+        clients, so status events are not delivered to a running server's clients.
+        The committed database transitions and their history remain authoritative.
+        """
         try:
             changed = reconcile_offline_devices(
                 current_app.config["DEVICE_HEARTBEAT_TIMEOUT_SECONDS"]

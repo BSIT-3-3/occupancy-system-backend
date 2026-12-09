@@ -227,6 +227,9 @@ def test_reconciliation_marks_expired_online_device_offline(app):
 
 
 def test_reconciliation_does_not_mark_fresh_device_offline(app):
+    # This case is specifically checking a device that is fresh under the
+    # documented 120-second default, independent of a developer's local .env.
+    app.config["DEVICE_HEARTBEAT_TIMEOUT_SECONDS"] = 120
     with app.app_context():
         room = Room(
             room_number="FRESH-ROOM",

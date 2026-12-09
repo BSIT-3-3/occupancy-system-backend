@@ -38,7 +38,12 @@ def _wait_until(predicate, timeout=4, interval=0.02):
     assert predicate()
 
 
-def _next_event(events, expected_name, timeout=3):
+def _next_event(events, expected_name, timeout=3, pending=None):
+    pending = pending if pending is not None else []
+    for index, (name, payload) in enumerate(pending):
+        if name == expected_name:
+            pending.pop(index)
+            return payload
     deadline = time.monotonic() + timeout
     seen = []
     while time.monotonic() < deadline:
@@ -52,9 +57,30 @@ def _next_event(events, expected_name, timeout=3):
             assert payload["schema_version"] == 1
             assert payload["data"]
             return payload
+        pending.append((name, payload))
     raise AssertionError(
         f"Did not receive {expected_name}; received events: {seen}"
     )
+
+
+def _assert_device_transition(envelope, device_id, previous, current, reason):
+    data = envelope["data"]
+    assert set(data) == {
+        "device_id",
+        "room_id",
+        "room_number",
+        "previous_status",
+        "current_status",
+        "last_communication_at",
+        "changed_at",
+        "reason",
+        "device_status_id",
+    }
+    assert data["device_id"] == device_id
+    assert data["previous_status"] == previous
+    assert data["current_status"] == current
+    assert data["reason"] == reason
+    assert data["device_status_id"]
 
 
 def test_simulator_bridge_http_socketio_and_reconciliation_lifecycle(tmp_path):
@@ -186,6 +212,7 @@ def test_simulator_bridge_http_socketio_and_reconciliation_lifecycle(tmp_path):
     realtime_events = queue.Queue()
     realtime_client = SocketIOClient(reconnection=False, logger=False, engineio_logger=False)
     for event_name in (
+        "device.status_changed",
         "occupancy.changed",
         "assistance.created",
         "assistance.updated",
@@ -213,7 +240,29 @@ def test_simulator_bridge_http_socketio_and_reconciliation_lifecycle(tmp_path):
         _wait_until(lambda: _database_status(app, "E2E-DEV-102") == "ONLINE")
         assert _api_status(base_url, token, "E2E-DEV-101") == "ONLINE"
         assert _api_status(base_url, token, "E2E-DEV-102") == "ONLINE"
-        initial_occupancy_event = _next_event(realtime_events, "occupancy.changed")
+        pending_events = []
+        initial_device_events = [
+            _next_event(
+                realtime_events,
+                "device.status_changed",
+                pending=pending_events,
+            )
+            for _ in range(2)
+        ]
+        assert {
+            event["data"]["device_id"] for event in initial_device_events
+        } == {"E2E-DEV-101", "E2E-DEV-102"}
+        for event in initial_device_events:
+            _assert_device_transition(
+                event,
+                event["data"]["device_id"],
+                "UNKNOWN",
+                "ONLINE",
+                "HEARTBEAT",
+            )
+        initial_occupancy_event = _next_event(
+            realtime_events, "occupancy.changed", pending=pending_events
+        )
         assert initial_occupancy_event["data"]["current_occupancy_status"] == "OCCUPIED"
 
         first_timestamp = _api_last_communication(base_url, token, "E2E-DEV-101")
@@ -221,11 +270,14 @@ def test_simulator_bridge_http_socketio_and_reconciliation_lifecycle(tmp_path):
         latest_timestamp = _api_last_communication(base_url, token, "E2E-DEV-101")
         assert latest_timestamp > first_timestamp
         assert _api_status(base_url, token, "E2E-DEV-101") == "ONLINE"
+        assert realtime_events.empty()
 
         # A live assistance transition goes from Simulator through Bridge/REST,
         # commits, and is delivered to the authenticated Socket.IO client.
         assert simulator.update_node("101", "assistance", "REQUESTED")
-        created_event = _next_event(realtime_events, "assistance.created")
+        created_event = _next_event(
+            realtime_events, "assistance.created", pending=pending_events
+        )
         assistance_id = created_event["data"]["assistance_request_id"]
         updated = requests.put(
             f"{base_url}/assistance-requests/{assistance_id}",
@@ -234,7 +286,9 @@ def test_simulator_bridge_http_socketio_and_reconciliation_lifecycle(tmp_path):
             timeout=3,
         )
         assert updated.status_code == 200
-        updated_event = _next_event(realtime_events, "assistance.updated")
+        updated_event = _next_event(
+            realtime_events, "assistance.updated", pending=pending_events
+        )
         assert updated_event["data"]["assistance_request_id"] == assistance_id
 
         # Repeated unchanged packets refresh connectivity without duplicating
@@ -275,6 +329,17 @@ def test_simulator_bridge_http_socketio_and_reconciliation_lifecycle(tmp_path):
         # room occupancy remains OCCUPIED throughout the connectivity transition.
         assert simulator.pause_node("101")
         _wait_until(lambda: _database_status(app, "E2E-DEV-101") == "OFFLINE")
+        _assert_device_transition(
+            _next_event(
+                realtime_events,
+                "device.status_changed",
+                pending=pending_events,
+            ),
+            "E2E-DEV-101",
+            "ONLINE",
+            "OFFLINE",
+            "HEARTBEAT_TIMEOUT",
+        )
         assert _api_status(base_url, token, "E2E-DEV-102") == "ONLINE"
         with app.app_context():
             assert db.session.get(Room, room_ids[0]).occupancy_status == "OCCUPIED"
@@ -285,6 +350,17 @@ def test_simulator_bridge_http_socketio_and_reconciliation_lifecycle(tmp_path):
 
         assert simulator.resume_node("101")
         _wait_until(lambda: _database_status(app, "E2E-DEV-101") == "ONLINE")
+        _assert_device_transition(
+            _next_event(
+                realtime_events,
+                "device.status_changed",
+                pending=pending_events,
+            ),
+            "E2E-DEV-101",
+            "OFFLINE",
+            "ONLINE",
+            "HEARTBEAT",
+        )
         assert _api_status(base_url, token, "E2E-DEV-101") == "ONLINE"
 
         # Stopping the Simulator removes all further device frames; the worker
@@ -294,6 +370,25 @@ def test_simulator_bridge_http_socketio_and_reconciliation_lifecycle(tmp_path):
         _wait_until(lambda: _database_status(app, "E2E-DEV-102") == "OFFLINE")
         assert _api_status(base_url, token, "E2E-DEV-101") == "OFFLINE"
         assert _api_status(base_url, token, "E2E-DEV-102") == "OFFLINE"
+        final_offline_events = [
+            _next_event(
+                realtime_events,
+                "device.status_changed",
+                pending=pending_events,
+            )
+            for _ in range(2)
+        ]
+        assert {
+            event["data"]["device_id"] for event in final_offline_events
+        } == {"E2E-DEV-101", "E2E-DEV-102"}
+        for event in final_offline_events:
+            _assert_device_transition(
+                event,
+                event["data"]["device_id"],
+                "ONLINE",
+                "OFFLINE",
+                "HEARTBEAT_TIMEOUT",
+            )
         with app.app_context():
             db.session.expire_all()
             assert db.session.get(Room, room_ids[0]).occupancy_status == "OCCUPIED"
