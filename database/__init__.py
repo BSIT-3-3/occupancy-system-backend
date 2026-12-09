@@ -158,7 +158,7 @@ def create_app(config_override=None):
         async_mode="threading",
         cors_allowed_origins=list(app.config["SOCKETIO_ALLOWED_ORIGINS"]) or None,
         manage_session=False,
-    )
+    )   
 
     from api.responses import error_response
 

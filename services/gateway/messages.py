@@ -7,7 +7,11 @@ from database.models.device_status_log import DeviceStatusLog
 from database.models.occupancy_event import OccupancyEvent
 from services.activity_log.logs import add_log
 from services.errors import ConflictError, InactiveRoomError, NotFoundError
-from services.notification.notifications import add_notification
+from services.notification.notifications import (
+    add_notification,
+    build_notification_created_payload,
+    publish_notification_created,
+)
 from services.occupancy.events import build_occupancy_changed_payload
 from services.device.monitoring import build_device_status_changed_payload
 from realtime.event_names import DEVICE_STATUS_CHANGED, OCCUPANCY_CHANGED
@@ -49,6 +53,7 @@ def record_gateway_occupancy(data):
         previous_status = device.current_status
         device.last_communication_at = now
         device_status_event_data = None
+        notification_event_data_list = []
         if previous_status != "ONLINE":
             device.current_status = "ONLINE"
             status_log = DeviceStatusLog(
@@ -76,12 +81,15 @@ def record_gateway_occupancy(data):
                     "reason": "GATEWAY_MESSAGE",
                 },
             )
-            add_notification(
+            notification = add_notification(
                 notification_type="DEVICE_ONLINE",
                 source_type="device_status_log",
                 source_id=status_log.device_status_id,
                 room_id=room.room_id,
                 message=f"Device {device.device_id} is online",
+            )
+            notification_event_data_list.append(
+                build_notification_created_payload(notification)
             )
 
         occupancy_event_data = None
@@ -123,12 +131,15 @@ def record_gateway_occupancy(data):
                 details={"occupancy_status": existing.occupancy_status},
             )
             if status_changed:
-                add_notification(
+                notification = add_notification(
                     notification_type="OCCUPANCY_CHANGED",
                     source_type="occupancy_event",
                     source_id=existing.occupancy_event_id,
                     room_id=room.room_id,
                     message=f"Room {room.room_number} is now {room.occupancy_status}",
+                )
+                notification_event_data_list.append(
+                    build_notification_created_payload(notification)
                 )
                 occupancy_event_data = build_occupancy_changed_payload(
                     room,
@@ -142,6 +153,8 @@ def record_gateway_occupancy(data):
             publish_admin_event(OCCUPANCY_CHANGED, occupancy_event_data)
         if device_status_event_data is not None:
             publish_admin_event(DEVICE_STATUS_CHANGED, device_status_event_data)
+        for notification_event_data in notification_event_data_list:
+            publish_notification_created(notification_event_data)
         return existing, is_duplicate
     except SQLAlchemyError:
         db.session.rollback()

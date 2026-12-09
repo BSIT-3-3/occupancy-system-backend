@@ -1,9 +1,16 @@
+import logging
+from datetime import UTC
+
 from sqlalchemy import and_
 from sqlalchemy.exc import IntegrityError
 
 from database.extensions import db
 from database.models.notification import Notification
 from database.models.notification_read import NotificationRead
+from realtime.event_names import NOTIFICATION_CREATED
+from realtime.publisher import publish_admin_event
+
+_logger = logging.getLogger(__name__)
 
 
 def add_notification(
@@ -19,6 +26,39 @@ def add_notification(
     )
     db.session.add(notification)
     return notification
+
+
+def build_notification_created_payload(notification):
+    """Prepare the API-shaped notification data before its owning commit."""
+    db.session.flush()
+    created_at = notification.created_at
+    if created_at is not None:
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=UTC)
+        else:
+            created_at = created_at.astimezone(UTC)
+
+    return {
+        "notification_id": notification.notification_id,
+        "notification_type": notification.notification_type,
+        "room_id": notification.room_id,
+        "message": notification.message,
+        "created_at": created_at.isoformat() if created_at is not None else None,
+        "source_type": notification.source_type,
+        "source_id": notification.source_id,
+    }
+
+
+def publish_notification_created(event_data):
+    """Publish one committed notification without affecting its transaction owner."""
+    try:
+        return publish_admin_event(NOTIFICATION_CREATED, event_data)
+    except Exception as error:
+        _logger.warning(
+            "Notification real-time publishing failed: error=%s",
+            type(error).__name__,
+        )
+        return False
 
 def delete_notification(notification_id):
     notification = db.session.get(Notification, notification_id)

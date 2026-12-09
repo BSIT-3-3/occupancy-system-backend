@@ -6,7 +6,11 @@ from database.extensions import db
 from database.models.device_status_log import DeviceStatusLog
 from services.activity_log.logs import add_log
 from services.errors import InactiveDeviceError
-from services.notification.notifications import add_notification
+from services.notification.notifications import (
+    add_notification,
+    build_notification_created_payload,
+    publish_notification_created,
+)
 from realtime.event_names import DEVICE_STATUS_CHANGED
 from realtime.publisher import publish_admin_event
 from services.device.monitoring import build_device_status_changed_payload
@@ -24,6 +28,7 @@ def record_heartbeat(device_id):
         previous_status = device.current_status
         device.last_communication_at = now
         event_data = None
+        notification_event_data = None
 
         if previous_status != "ONLINE":
             device.current_status = "ONLINE"
@@ -47,17 +52,20 @@ def record_heartbeat(device_id):
                 resource_id=str(status_log.device_status_id),
                 details={"previous_status": previous_status, "reason": "HEARTBEAT"},
             )
-            add_notification(
+            notification = add_notification(
                 notification_type="DEVICE_ONLINE",
                 source_type="device_status_log",
                 source_id=status_log.device_status_id,
                 room_id=device.room_id,
                 message=f"Device {device.device_id} is online",
             )
+            notification_event_data = build_notification_created_payload(notification)
 
         db.session.commit()
         if event_data is not None:
             publish_admin_event(DEVICE_STATUS_CHANGED, event_data)
+        if notification_event_data is not None:
+            publish_notification_created(notification_event_data)
         return device
     except SQLAlchemyError:
         db.session.rollback()

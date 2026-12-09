@@ -12,7 +12,11 @@ from database.models.room import Room
 from database.models.room_device import RoomDevice
 from services.activity_log.logs import add_log
 from services.errors import InvalidReferenceError
-from services.notification.notifications import add_notification
+from services.notification.notifications import (
+    add_notification,
+    build_notification_created_payload,
+    publish_notification_created,
+)
 
 
 def create_broadcast(
@@ -81,13 +85,15 @@ def create_broadcast(
             resource_id=str(broadcast.broadcast_id),
             details={"target_room_ids": unique_room_ids},
         )
-        add_notification(
+        notification = add_notification(
             notification_type="EMERGENCY_BROADCAST",
             source_type="emergency_broadcast",
             source_id=broadcast.broadcast_id,
             message="Emergency broadcast created",
         )
+        notification_event_data = build_notification_created_payload(notification)
         db.session.commit()
+        publish_notification_created(notification_event_data)
         return broadcast
     except SQLAlchemyError:
         db.session.rollback()
@@ -198,14 +204,16 @@ def record_failure(*, broadcast_id, room_id, reason, device_id=None):
                 resource_type="emergency_broadcast",
                 resource_id=str(broadcast_id),
             )
-            add_notification(
+            notification = add_notification(
                 notification_type="GATEWAY_COMMAND_FAILED",
                 source_type="emergency_broadcast_target",
                 source_id=target.target_id,
                 room_id=target.room_id,
                 message=f"Emergency delivery failed for room {target.room_id}: {reason}",
             )
+            notification_event_data = build_notification_created_payload(notification)
             db.session.commit()
+            publish_notification_created(notification_event_data)
         return target
     except SQLAlchemyError:
         db.session.rollback()

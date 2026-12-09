@@ -11,7 +11,11 @@ from services.errors import (
     InactiveRoomError,
     NotFoundError,
 )
-from services.notification.notifications import add_notification
+from services.notification.notifications import (
+    add_notification,
+    build_notification_created_payload,
+    publish_notification_created,
+)
 from realtime.event_names import OCCUPANCY_CHANGED
 from realtime.publisher import publish_admin_event
 from services.security.device_auth import get_registered_device
@@ -74,21 +78,25 @@ def create_occupancy_event(data):
             },
         )
         if status_changed:
-            add_notification(
+            notification = add_notification(
                 notification_type="OCCUPANCY_CHANGED",
                 source_type="occupancy_event",
                 source_id=event.occupancy_event_id,
                 room_id=room.room_id,
                 message=f"Room {room.room_number} is now {room.occupancy_status}",
             )
+            notification_event_data = build_notification_created_payload(notification)
             event_data = build_occupancy_changed_payload(
                 room, device, event, previous_status, now
             )
         else:
+            notification_event_data = None
             event_data = None
         db.session.commit()
         if event_data is not None:
             publish_admin_event(OCCUPANCY_CHANGED, event_data)
+        if notification_event_data is not None:
+            publish_notification_created(notification_event_data)
         return event
     except SQLAlchemyError:
         db.session.rollback()

@@ -10,7 +10,11 @@ from database.models.assistance_request import AssistanceRequest
 from database.models.room import Room
 from services.activity_log.logs import add_log
 from services.errors import ServiceError
-from services.notification.notifications import add_notification
+from services.notification.notifications import (
+    add_notification,
+    build_notification_created_payload,
+    publish_notification_created,
+)
 from realtime.event_names import ASSISTANCE_CREATED, ASSISTANCE_UPDATED
 from realtime.publisher import publish_admin_event
 from services.security.device_auth import get_registered_device
@@ -143,16 +147,18 @@ def create_assistance_request():
             resource_type="assistance_request",
             resource_id=str(item.assistance_request_id),
         )
-        add_notification(
+        notification = add_notification(
             notification_type="ASSISTANCE_REQUESTED",
             source_type="assistance_request",
             source_id=item.assistance_request_id,
             room_id=room.room_id,
             message=f"Assistance requested in room {room.room_number}",
         )
+        notification_event_data = build_notification_created_payload(notification)
         event_data = assistance_event_payload(item, room)
         db.session.commit()
         publish_admin_event(ASSISTANCE_CREATED, event_data)
+        publish_notification_created(notification_event_data)
 
         return jsonify(request_to_dict(item)), 201
 
