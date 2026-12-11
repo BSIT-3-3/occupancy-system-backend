@@ -11,6 +11,8 @@
 
 The Gateway Bridge forwards device-originated operations with the corresponding `X-Device-Key`; each key authenticates only its registered device. See [Gateway communication](docs/gateway-communication.md). Admin and WinForms requests continue to use JWT authentication.
 
+For administrator login, refresh rotation, logout, response fields, and the expired-access-token logout limitation, see [Authentication session contract](docs/authentication-session.md).
+
 For device OFFLINE tracking, schedule `flask --app server reconcile-device-status` and configure `DEVICE_HEARTBEAT_TIMEOUT_SECONDS`. The backend uses no device-key database column; rotate/revoke a key by updating both environment configurations and restarting the affected processes.
 
 Socket.IO connections require an administrator access token in the connection auth payload. Set `SOCKETIO_ALLOWED_ORIGINS` to a comma-separated allowlist of exact origins when clients send an `Origin` header; the default allows same-origin browser clients. Do not set a wildcard. `SOCKETIO_AUTH_CHECK_INTERVAL` optionally controls how often active connections are rechecked for token expiry, session revocation, or account deactivation (default: 15 seconds). Native clients that omit `Origin` are still authenticated by their JWT.

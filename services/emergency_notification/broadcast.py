@@ -12,6 +12,11 @@ from database.models.room import Room
 from database.models.room_device import RoomDevice
 from services.activity_log.logs import add_log
 from services.errors import InvalidReferenceError
+from services.emergency_notification.events import (
+    build_delivery_event_payload,
+    get_delivery_progress,
+    publish_delivery_event,
+)
 from services.notification.notifications import (
     add_notification,
     build_notification_created_payload,
@@ -76,6 +81,24 @@ def create_broadcast(
             )
             for room_id in unique_room_ids
         ]
+        db.session.flush()
+        changed_at = datetime.now(UTC)
+        delivery_progress = get_delivery_progress(broadcast.broadcast_id)
+        delivery_event_data = [
+            build_delivery_event_payload(
+                target_id=target.target_id,
+                broadcast_id=broadcast.broadcast_id,
+                room_id=target.room_id,
+                device_id=target.recipient_device_id,
+                previous_status=None,
+                current_status=target.delivery_status,
+                dispatched_at=target.dispatched_at,
+                acknowledged_at=target.acknowledged_at,
+                changed_at=changed_at,
+                delivery_progress=delivery_progress,
+            )
+            for target in broadcast.targets
+        ]
         add_log(
             category="EVENT",
             event_type="EMERGENCY_BROADCAST_CREATED",
@@ -94,6 +117,8 @@ def create_broadcast(
         notification_event_data = build_notification_created_payload(notification)
         db.session.commit()
         publish_notification_created(notification_event_data)
+        for event_data in delivery_event_data:
+            publish_delivery_event(event_data)
         return broadcast
     except SQLAlchemyError:
         db.session.rollback()
@@ -115,6 +140,17 @@ def record_dispatch(*, broadcast_id, room_id, device_id=None):
             if device_id is not None
             else True
         )
+        target_before = db.session.execute(
+            select(EmergencyBroadcastTarget)
+            .where(
+                EmergencyBroadcastTarget.broadcast_id == broadcast_id,
+                EmergencyBroadcastTarget.room_id == room_id,
+                EmergencyBroadcastTarget.delivery_status == "PENDING",
+                recipient_filter,
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+        changed_at = datetime.now(UTC)
         result = db.session.execute(
             update(EmergencyBroadcastTarget)
             .where(
@@ -123,7 +159,7 @@ def record_dispatch(*, broadcast_id, room_id, device_id=None):
                 EmergencyBroadcastTarget.delivery_status == "PENDING",
                 recipient_filter,
             )
-            .values(delivery_status="DISPATCHED", dispatched_at=datetime.now(UTC))
+            .values(delivery_status="DISPATCHED", dispatched_at=changed_at)
         )
         if result.rowcount:
             add_log(
@@ -135,7 +171,19 @@ def record_dispatch(*, broadcast_id, room_id, device_id=None):
                 resource_type="emergency_broadcast",
                 resource_id=str(broadcast_id),
             )
+            event_data = build_delivery_event_payload(
+                target_id=target_before.target_id,
+                broadcast_id=broadcast_id,
+                room_id=room_id,
+                device_id=device_id or target_before.recipient_device_id,
+                previous_status="PENDING",
+                current_status="DISPATCHED",
+                dispatched_at=changed_at,
+                acknowledged_at=target_before.acknowledged_at,
+                changed_at=changed_at,
+            )
             db.session.commit()
+            publish_delivery_event(event_data)
             return "DISPATCHED"
 
         return db.session.execute(
@@ -177,6 +225,18 @@ def record_failure(*, broadcast_id, room_id, reason, device_id=None):
             if device_id is not None
             else True
         )
+        target_before = db.session.execute(
+            select(EmergencyBroadcastTarget)
+            .where(
+                EmergencyBroadcastTarget.broadcast_id == broadcast_id,
+                EmergencyBroadcastTarget.room_id == room_id,
+                EmergencyBroadcastTarget.delivery_status.in_(("PENDING", "DISPATCHED")),
+                recipient_filter,
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+        previous_status = target_before.delivery_status if target_before else None
+        changed_at = datetime.now(UTC)
         result = db.session.execute(
             update(EmergencyBroadcastTarget)
             .where(
@@ -188,11 +248,13 @@ def record_failure(*, broadcast_id, room_id, reason, device_id=None):
             .values(delivery_status="FAILED", failure_reason=reason)
         )
         target = db.session.execute(
-            select(EmergencyBroadcastTarget).where(
+            select(EmergencyBroadcastTarget)
+            .where(
                 EmergencyBroadcastTarget.broadcast_id == broadcast_id,
                 EmergencyBroadcastTarget.room_id == room_id,
                 recipient_filter,
             )
+            .execution_options(populate_existing=True)
         ).scalar_one_or_none()
         if result.rowcount and target is not None:
             add_log(
@@ -212,8 +274,20 @@ def record_failure(*, broadcast_id, room_id, reason, device_id=None):
                 message=f"Emergency delivery failed for room {target.room_id}: {reason}",
             )
             notification_event_data = build_notification_created_payload(notification)
+            emergency_event_data = build_delivery_event_payload(
+                target_id=target.target_id,
+                broadcast_id=broadcast_id,
+                room_id=target.room_id,
+                device_id=device_id or target.recipient_device_id,
+                previous_status=previous_status,
+                current_status="FAILED",
+                dispatched_at=target.dispatched_at,
+                acknowledged_at=target.acknowledged_at,
+                changed_at=changed_at,
+            )
             db.session.commit()
             publish_notification_created(notification_event_data)
+            publish_delivery_event(emergency_event_data)
         return target
     except SQLAlchemyError:
         db.session.rollback()
@@ -239,6 +313,18 @@ def record_acknowledgment(
             if device_id is not None
             else True
         )
+        target_before = db.session.execute(
+            select(EmergencyBroadcastTarget)
+            .where(
+                EmergencyBroadcastTarget.broadcast_id == broadcast_id,
+                EmergencyBroadcastTarget.room_id == room_id,
+                EmergencyBroadcastTarget.delivery_status.in_(allowed_prior_statuses),
+                recipient_filter,
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+        previous_status = target_before.delivery_status if target_before else None
+        changed_at = datetime.now(UTC)
         result = db.session.execute(
             update(EmergencyBroadcastTarget)
             .where(
@@ -247,7 +333,7 @@ def record_acknowledgment(
                 EmergencyBroadcastTarget.delivery_status.in_(allowed_prior_statuses),
                 recipient_filter,
             )
-            .values(delivery_status="ACKNOWLEDGED", acknowledged_at=datetime.now(UTC))
+            .values(delivery_status="ACKNOWLEDGED", acknowledged_at=changed_at)
         )
         if result.rowcount:
             add_log(
@@ -259,14 +345,28 @@ def record_acknowledgment(
                 resource_type="emergency_broadcast",
                 resource_id=str(broadcast_id),
             )
+            event_data = build_delivery_event_payload(
+                target_id=target_before.target_id,
+                broadcast_id=broadcast_id,
+                room_id=room_id,
+                device_id=device_id or target_before.recipient_device_id,
+                previous_status=previous_status,
+                current_status="ACKNOWLEDGED",
+                dispatched_at=target_before.dispatched_at,
+                acknowledged_at=changed_at,
+                changed_at=changed_at,
+            )
             db.session.commit()
+            publish_delivery_event(event_data)
 
         return db.session.execute(
-            select(EmergencyBroadcastTarget).where(
+            select(EmergencyBroadcastTarget)
+            .where(
                 EmergencyBroadcastTarget.broadcast_id == broadcast_id,
                 EmergencyBroadcastTarget.room_id == room_id,
                 recipient_filter,
             )
+            .execution_options(populate_existing=True)
         ).scalar_one_or_none()
     except SQLAlchemyError:
         db.session.rollback()

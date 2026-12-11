@@ -110,12 +110,6 @@ def _revoke_session(session, *, now, reason):
 def rotate_refresh_token(claims):
     """Consume a refresh token once and atomically issue its successor."""
     try:
-        token_record = (
-            db.session.query(RefreshToken)
-            .filter_by(jti=claims.get("jti"))
-            .with_for_update()
-            .first()
-        )
         try:
             session_id = int(claims.get("sid"))
             user_id = int(claims.get("sub"))
@@ -128,13 +122,22 @@ def rotate_refresh_token(claims):
             .with_for_update()
             .first()
         )
+        if session is None or session.user_id != user_id:
+            raise InvalidRefreshTokenError("Invalid refresh token")
+
+        # Logout and logout-all lock sessions before updating refresh rows.
+        # Use the same order so rotation cannot deadlock with revocation.
+        token_record = (
+            db.session.query(RefreshToken)
+            .filter_by(jti=claims.get("jti"))
+            .with_for_update()
+            .first()
+        )
         now = _utc_now()
 
         if (
             token_record is None
-            or session is None
             or token_record.session_id != session_id
-            or session.user_id != user_id
         ):
             raise InvalidRefreshTokenError("Invalid refresh token")
 
@@ -196,6 +199,7 @@ def revoke_all_user_sessions(user_id):
         sessions = (
             db.session.query(UserSession)
             .filter_by(user_id=user_id)
+            .order_by(UserSession.session_id)
             .with_for_update()
             .all()
         )
