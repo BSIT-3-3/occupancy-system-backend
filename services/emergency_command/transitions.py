@@ -49,7 +49,19 @@ def attempts_for_command(command):
     ).scalars().all()
 
 
-def can_retry(command, target, *, now=None, max_attempts=SIMULATION_MAX_ATTEMPTS):
+def fence_alert_claim(command):
+    if command.kind != "ALERT" or command.transmission_state != "LEASED" or any(
+        a.claim_generation == command.claim_generation for a in attempts_for_command(command)
+    ):
+        raise ConflictError("Only an unpermitted ALERT lease can be fenced")
+    command.claim_generation += 1
+    command.claim_token_hash = command.lease_owner = command.lease_expires_at = None
+    command.transmission_state = "RETRY_READY"
+    command.version += 1
+
+
+def can_retry(command, target, *, now=None, max_attempts=SIMULATION_MAX_ATTEMPTS,
+              allow_held=False):
     now = now or datetime.now(UTC)
     if type(max_attempts) is not int or max_attempts < 1:
         raise InvalidReferenceError("Maximum attempts must be positive")
@@ -73,7 +85,8 @@ def can_retry(command, target, *, now=None, max_attempts=SIMULATION_MAX_ATTEMPTS
         and len(attempts_for_command(command)) < budget
         and (command.kind == "STOP" or _as_utc(command.expires_at) > now)
         and (command.kind == "STOP" or target.administrative_intent is None)
-        and (command.kind == "STOP" or target.broadcast.schedule_state == "ACTIVE")
+        and (command.kind == "STOP" or target.broadcast.schedule_state == "ACTIVE"
+             or (allow_held and target.broadcast.schedule_state == "HELD"))
     )
 
 
@@ -133,18 +146,8 @@ def transition_command(
         elif (last is None or (last.timed_out_at is None
                               and last.transmission_result != "ERROR")):
             raise ConflictError("Timeout or radio error evidence is missing")
-        held_without_current_permit = (
-            source == "LEASED" and command.kind == "ALERT"
-            and target.broadcast.schedule_state == "HELD"
-            and target.administrative_intent is None
-            and _as_utc(command.expires_at) > now
-            and len(attempts) < max_attempts
-            and not any(attempt.claim_generation == command.claim_generation
-                        for attempt in attempts)
-        )
-        if (destination == "RETRY_READY" and not held_without_current_permit
-                and not can_retry(command, target, now=now,
-                                  max_attempts=max_attempts)):
+        if destination == "RETRY_READY" and not can_retry(
+                command, target, now=now, max_attempts=max_attempts, allow_held=True):
             raise ConflictError("Retry limit, expiry, or scheduling policy blocks retry")
         if (destination == "UNKNOWN" and len(attempts) < max_attempts
                 and can_retry(command, target, now=now, max_attempts=max_attempts)):

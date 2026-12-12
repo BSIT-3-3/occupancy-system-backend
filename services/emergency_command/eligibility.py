@@ -4,6 +4,7 @@ from sqlalchemy import and_, or_, select
 
 from database.extensions import db
 from database.models.emergency_broadcast import (
+    EmergencyBroadcast,
     EmergencyBroadcastTarget,
     EmergencyLegacyBlocker,
     EmergencyRadioKeyVersion,
@@ -41,19 +42,51 @@ def lock_selected_devices(room_ids: tuple[int, ...]):
         select(RoomDevice)
         .where(RoomDevice.room_id.in_(room_ids))
         .order_by(RoomDevice.device_id)
-        .with_for_update()
+        .with_for_update().execution_options(populate_existing=True)
     ).scalars().all()
+
+
+def legacy_exposures():
+    """Include LEGACY targets created between migration and blocker enforcement."""
+    return (select(EmergencyBroadcastTarget, EmergencyLegacyBlocker)
+            .join(EmergencyBroadcast, EmergencyBroadcast.broadcast_id ==
+                  EmergencyBroadcastTarget.broadcast_id)
+            .outerjoin(EmergencyLegacyBlocker, EmergencyLegacyBlocker.target_id ==
+                       EmergencyBroadcastTarget.target_id)
+            .where(EmergencyBroadcast.protocol_mode == "LEGACY",
+                   or_(EmergencyLegacyBlocker.state == "OPEN",
+                       EmergencyLegacyBlocker.blocker_id.is_(None))))
+
+
+def check_exposure(room_id, device_id, *, own_target=None):
+    if device_id is not None:
+        unresolved = select(EmergencyBroadcastTarget.target_id).where(
+            EmergencyBroadcastTarget.recipient_device_id == device_id,
+            EmergencyBroadcastTarget.reservation_state == "UNRESOLVED",
+        )
+        if own_target is not None:
+            unresolved = unresolved.where(EmergencyBroadcastTarget.target_id != own_target)
+        if db.session.execute(unresolved).first():
+            raise ConflictError("Selected Room Node has an unresolved emergency")
+    matches = []
+    for model, column in ((EmergencyLegacyBlocker, EmergencyLegacyBlocker.device_id),
+                          (EmergencyBroadcastTarget, EmergencyBroadcastTarget.recipient_device_id)):
+        matches.append(and_(column.is_(None), model.room_id == room_id))
+        if device_id is not None:
+            matches.append(column == device_id)
+    if db.session.execute(legacy_exposures().where(or_(*matches))).first():
+        raise ConflictError("Selected room or device has unresolved legacy exposure")
 
 
 def validate_locked_devices(
     room_ids: tuple[int, ...], devices: list[RoomDevice],
-    key_provider: RadioKeyProvider,
+    key_provider: RadioKeyProvider, *, own_targets=None, lock=True,
 ):
     """Lock rooms after devices, then validate all EM1 eligibility rules."""
-    rooms = db.session.execute(
-        select(Room).where(Room.room_id.in_(room_ids))
-        .order_by(Room.room_id).with_for_update()
-    ).scalars().all()
+    query = select(Room).where(Room.room_id.in_(room_ids)).order_by(Room.room_id)
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    rooms = db.session.execute(query).scalars().all()
     room_map = {room.room_id: room for room in rooms}
     device_map = {device.room_id: device for device in devices}
     if set(room_map) != set(room_ids) or any(not room.is_active for room in rooms):
@@ -76,26 +109,8 @@ def validate_locked_devices(
         except (AuthenticationError, AttributeError) as error:
             raise ConfigurationError("Selected Room Node radio key is unavailable") from error
 
-        unresolved = db.session.execute(
-            select(EmergencyBroadcastTarget.target_id).where(
-                EmergencyBroadcastTarget.recipient_device_id == device.device_id,
-                EmergencyBroadcastTarget.reservation_state == "UNRESOLVED",
-            )
-        ).first()
-        if unresolved:
-            raise ConflictError("Selected Room Node has an unresolved emergency")
-        blocker = db.session.execute(
-            select(EmergencyLegacyBlocker.blocker_id).where(
-                EmergencyLegacyBlocker.state == "OPEN",
-                or_(
-                    EmergencyLegacyBlocker.device_id == device.device_id,
-                    and_(EmergencyLegacyBlocker.device_id.is_(None),
-                         EmergencyLegacyBlocker.room_id == device.room_id),
-                ),
-            )
-        ).first()
-        if blocker:
-            raise ConflictError("Selected Room Node has unresolved legacy exposure")
+        check_exposure(device.room_id, device.device_id,
+                       own_target=(own_targets or {}).get(device.device_id))
     return devices
 
 

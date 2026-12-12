@@ -17,10 +17,12 @@ from database.models.emergency_broadcast import (
 )
 from database.models.room_device import RoomDevice
 from services.activity_log.logs import add_log
+from services.emergency_command.events import commit_target
 from services.emergency_command.transitions import (
     _as_utc,
     attempts_for_command,
     can_retry,
+    fence_alert_claim,
     transition_command,
 )
 from services.emergency_protocol.constants import Opcode
@@ -135,9 +137,10 @@ def claim_command(device_id: str, command_id: int, *, bridge_id: str,
             or not _REQUEST_ID.fullmatch(request_id)
             or type(expected_generation) is not int or expected_generation < 0):
         raise InvalidReferenceError("Invalid claim identity or expected generation")
-    cfg, now = settings(), utc_now()
+    cfg = settings()
     try:
         context = lock_command(device_id, command_id)
+        now = utc_now()
         command, target = context.command, context.target
         if context.device.room_id != target.room_id:
             raise ConflictError("Command is not assigned to the current Room Node room")
@@ -161,7 +164,8 @@ def claim_command(device_id: str, command_id: int, *, bridge_id: str,
         # row lock serializes this with acknowledgments and report processing.
         other_ids = db.session.execute(
             select(EmergencyCommand.command_id)
-            .where(EmergencyCommand.device_id == device_id)
+            .where(EmergencyCommand.device_id == device_id,
+                   EmergencyCommand.target.has(reservation_state="UNRESOLVED"))
             .order_by(EmergencyCommand.command_id)
         ).scalars().all()
         for other_id in other_ids:
@@ -174,6 +178,7 @@ def claim_command(device_id: str, command_id: int, *, bridge_id: str,
                     ("LEASED", "PERMITTED", "SENT_UNCONFIRMED")
                 ),
                 EmergencyCommand.lease_expires_at > now,
+                EmergencyCommand.target.has(reservation_state="UNRESOLVED"),
             )
         ).scalars().all()
         for other in active:
@@ -183,12 +188,7 @@ def claim_command(device_id: str, command_id: int, *, bridge_id: str,
                     and other.transmission_state == "LEASED"
                     and not any(attempt.claim_generation == other.claim_generation
                                 for attempt in attempts_for_command(other))):
-                other.claim_generation += 1
-                other.claim_token_hash = None
-                other.lease_owner = None
-                other.lease_expires_at = None
-                other.transmission_state = "RETRY_READY"
-                other.version += 1
+                fence_alert_claim(other)
                 add_log(category="AUDIT", event_type="EMERGENCY_ALERT_CLAIM_PREEMPTED",
                         source_key=f"em1_preempt:{other.command_id}:{other.claim_generation}",
                         device_id=device_id, room_id=other.target.room_id,
@@ -225,7 +225,7 @@ def claim_command(device_id: str, command_id: int, *, bridge_id: str,
                 device_id=device_id, room_id=target.room_id,
                 resource_type="emergency_command", resource_id=str(command_id),
                 details={"generation": command.claim_generation, "bridge_id": bridge_id})
-        db.session.commit()
+        commit_target(target, "CLAIMED")
         return result
     except IntegrityError as error:
         db.session.rollback()

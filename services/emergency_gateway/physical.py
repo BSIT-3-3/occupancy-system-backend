@@ -11,6 +11,7 @@ from database.models.emergency_broadcast import (
     EmergencyCommand,
 )
 from services.activity_log.logs import add_log
+from services.emergency_command.events import commit_target
 from services.emergency_command.reservations import release_target_reservation
 from services.emergency_command.transitions import attempts_for_command
 from services.emergency_protocol.authentication import AuthenticationError
@@ -128,7 +129,7 @@ def process_local_termination(device_id: str, frame_b64: str):
                   "resolution_pending":
                   context.target.reservation_state == "UNRESOLVED",
                   "report_receipt_frame_b64": frame_to_base64(receipt)}
-        db.session.commit()
+        commit_target(context.target, "PHYSICAL_REPORT")
         return result
     except IntegrityError as error:
         db.session.rollback()

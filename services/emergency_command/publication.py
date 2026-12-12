@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from database.extensions import db
@@ -23,6 +24,7 @@ from .eligibility import (
     require_administrator,
     validate_locked_devices,
 )
+from .events import commit_events, delivery_snapshot, lifecycle_hint
 from .idempotency import (
     existing_publication,
     publication_fingerprint,
@@ -32,7 +34,7 @@ from .idempotency import (
 
 def publish_em1(
     *, message_text: str, target_room_ids, actor_id: int,
-    idempotency_key: str, key_provider: RadioKeyProvider,
+    idempotency_key: str, key_provider: RadioKeyProvider, supersedes_broadcast_id=None,
 ) -> EmergencyBroadcast:
     """Create all reservations and ALERTs in one transaction or none.
 
@@ -47,7 +49,11 @@ def publish_em1(
         raise InvalidReferenceError("Emergency message must contain visible text")
     room_ids = normalize_room_ids(target_room_ids)
     key = validate_idempotency_key(idempotency_key)
-    fingerprint = publication_fingerprint(message_text, room_ids)
+    if supersedes_broadcast_id is not None and (
+        type(supersedes_broadcast_id) is not int or supersedes_broadcast_id < 1
+    ):
+        raise InvalidReferenceError("Invalid original broadcast")
+    fingerprint = publication_fingerprint(message_text, room_ids, supersedes_broadcast_id)
 
     try:
         require_administrator(actor_id)
@@ -65,9 +71,25 @@ def publish_em1(
             return db.session.get(EmergencyBroadcast, existing_id)
         validate_locked_devices(room_ids, devices, key_provider)
 
+        if supersedes_broadcast_id is not None:
+            source = db.session.scalar(select(EmergencyBroadcast).where(
+                EmergencyBroadcast.broadcast_id == supersedes_broadcast_id,
+                EmergencyBroadcast.protocol_mode == "EM1").with_for_update())
+            if source is None or not db.session.scalar(select(EmergencyOperation.operation_id).where(
+                    EmergencyOperation.broadcast_id == supersedes_broadcast_id,
+                    EmergencyOperation.scope == "CANCEL_BROADCAST")):
+                raise ConflictError("Prepare correction before publishing")
+            if db.session.scalar(select(EmergencyBroadcastTarget.target_id).where(
+                    EmergencyBroadcastTarget.broadcast_id == supersedes_broadcast_id,
+                    EmergencyBroadcastTarget.reservation_state.is_distinct_from("RELEASED"))):
+                raise ConflictError("Original emergency remains unresolved")
+            if db.session.scalar(select(EmergencyBroadcast.broadcast_id).where(
+                    EmergencyBroadcast.supersedes_broadcast_id == supersedes_broadcast_id)):
+                raise ConflictError("A replacement already exists")
         now = datetime.now(UTC)
         broadcast = EmergencyBroadcast(
             message_text=message_text, created_by=actor_id,
+            supersedes_broadcast_id=supersedes_broadcast_id,
             protocol_mode="EM1", schedule_state="ACTIVE", published_at=now,
         )
         db.session.add(broadcast)
@@ -99,7 +121,10 @@ def publish_em1(
             details={"target_room_ids": list(room_ids), "target_ids": target_ids,
                      "alert_command_ids": command_ids},
         )
-        db.session.commit()
+        hints = [lifecycle_hint(broadcast.broadcast_id, "PUBLISHED", target_ids)]
+        if supersedes_broadcast_id:
+            hints.append(lifecycle_hint(supersedes_broadcast_id, "CORRECTED"))
+        commit_events(hints, [delivery_snapshot(t, None) for t in broadcast.targets])
         return broadcast
     except IntegrityError as error:
         db.session.rollback()

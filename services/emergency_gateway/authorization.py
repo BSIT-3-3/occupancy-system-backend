@@ -12,6 +12,7 @@ from database.models.emergency_broadcast import (
     EmergencyRadioKeyVersion,
 )
 from services.activity_log.logs import add_log
+from services.emergency_command.events import commit_target
 from services.emergency_command.transitions import (
     _as_utc,
     attempts_for_command,
@@ -60,9 +61,10 @@ def authorize_send(device_id: str, command_id: int, *, claim_token: str,
                    claim_generation: int, challenge_frame_b64: str):
     if type(claim_generation) is not int or claim_generation <= 0:
         raise InvalidReferenceError("Valid claim generation is required")
-    cfg, now = settings(), utc_now()
+    cfg = settings()
     try:
         context = lock_command(device_id, command_id)
+        now = utc_now()
         command, target, device = context.command, context.target, context.device
         if device.room_id != target.room_id:
             raise ConflictError("Command is not assigned to the current Room Node room")
@@ -143,6 +145,8 @@ def authorize_send(device_id: str, command_id: int, *, claim_token: str,
             raise ConflictError("Node freshness token was already consumed")
         deadline = min(now + timedelta(seconds=cfg.permit_seconds),
                        _as_utc(command.lease_expires_at))
+        if command.kind == "ALERT":
+            deadline = min(deadline, _as_utc(command.expires_at))
         attempt = EmergencyCommandAttempt(
             command_id=command_id, device_id=device_id, ordinal=len(attempts) + 1,
             claim_generation=claim_generation,
@@ -170,7 +174,7 @@ def authorize_send(device_id: str, command_id: int, *, claim_token: str,
             "permit_deadline": deadline.isoformat(),
             "command_frame_b64": frame_to_base64(signed), "duplicate": False,
         }
-        db.session.commit()
+        commit_target(target, "PERMITTED")
         return result
     except IntegrityError as error:
         db.session.rollback()

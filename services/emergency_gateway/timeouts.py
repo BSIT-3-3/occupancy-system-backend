@@ -7,6 +7,7 @@ from sqlalchemy import select
 from database.extensions import db
 from database.models.emergency_broadcast import EmergencyCommand
 from services.activity_log.logs import add_log
+from services.emergency_command.events import commit_events, lifecycle_hint
 from services.emergency_command.transitions import (
     _as_utc,
     attempts_for_command,
@@ -36,12 +37,10 @@ def reconcile_locked_command(context, *, now, cfg):
             raise ConflictError("Leased command has unexpected permit evidence")
         if expired_alert:
             destination = "EXPIRED"
-        elif not attempts_for_command(command) and target.administrative_intent is not None:
+        elif (command.kind == "ALERT" and not attempts_for_command(command)
+              and target.administrative_intent is not None):
             destination = "CANCELLED"
-        elif ((command.kind == "ALERT" and target.broadcast.schedule_state == "HELD"
-               and target.administrative_intent is None
-               and len(attempts_for_command(command)) < cfg.max_attempts)
-              or can_retry(command, target, now=now, max_attempts=cfg.max_attempts)):
+        elif can_retry(command, target, now=now, max_attempts=cfg.max_attempts, allow_held=True):
             destination = "RETRY_READY"
         else:
             destination = "UNKNOWN"
@@ -57,7 +56,7 @@ def reconcile_locked_command(context, *, now, cfg):
         last.timed_out_at = last.timed_out_at or now
         if expired_alert:
             destination = "EXPIRED"
-        elif can_retry(command, target, now=now, max_attempts=cfg.max_attempts):
+        elif can_retry(command, target, now=now, max_attempts=cfg.max_attempts, allow_held=True):
             destination = "RETRY_READY"
         else:
             destination = "UNKNOWN"
@@ -80,16 +79,18 @@ def reconcile_due_device(device_id: str):
         lock_device(device_id)
         ids = db.session.execute(
             select(EmergencyCommand.command_id)
-            .where(EmergencyCommand.device_id == device_id)
+            .where(EmergencyCommand.device_id == device_id,
+                   EmergencyCommand.target.has(reservation_state="UNRESOLVED"))
             .order_by(EmergencyCommand.command_id)
         ).scalars().all()
-        changed = 0
+        hints = []
         for command_id in ids:
-            if reconcile_locked_command(lock_command(device_id, command_id), now=now,
-                                        cfg=cfg):
-                changed += 1
-        db.session.commit()
-        return changed
+            context = lock_command(device_id, command_id)
+            if reconcile_locked_command(context, now=now, cfg=cfg):
+                hints.append(lifecycle_hint(context.target.broadcast_id, "TIMEOUT",
+                                            [context.target.target_id]))
+        commit_events(hints)
+        return len(hints)
     except Exception:
         db.session.rollback()
         raise

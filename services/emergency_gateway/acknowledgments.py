@@ -7,6 +7,7 @@ from sqlalchemy import select
 from database.extensions import db
 from database.models.emergency_broadcast import EmergencyCommandAttempt
 from services.activity_log.logs import add_log
+from services.emergency_command.events import commit_target
 from services.emergency_command.reservations import release_target_reservation
 from services.emergency_command.transitions import transition_command
 from services.emergency_protocol.authentication import AuthenticationError
@@ -77,6 +78,7 @@ def process_command_ack(device_id: str, frame_b64: str):
             db.session.commit()
             return {"command_id": frame.command_id, "result": attempt.ack_result,
                     "duplicate": False, "conflict": True}
+        previous_delivery = context.target.delivery_status
         prior_command_result = context.command.transmission_state
         if prior_command_result in ("ACK_ACTIVATED", "ACK_STOPPED", "REJECTED"):
             expected = {"ACK_ACTIVATED": "ACTIVATED", "ACK_STOPPED": "STOPPED"}.get(
@@ -117,7 +119,7 @@ def process_command_ack(device_id: str, frame_b64: str):
                 resource_type="emergency_command_attempt",
                 resource_id=str(attempt.attempt_id),
                 details={"result": result, "historical": historical})
-        db.session.commit()
+        commit_target(context.target, "ACK_VERIFIED", previous_delivery=previous_delivery)
         return {"command_id": frame.command_id, "result": result,
                 "duplicate": False, "historical": historical, "conflict": False}
     except Exception:

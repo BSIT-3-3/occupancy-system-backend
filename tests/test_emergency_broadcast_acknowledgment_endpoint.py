@@ -55,11 +55,11 @@ def _ack(client, broadcast_id, device_id="DEVICE-101", key=None, **kwargs):
 
 
 def test_pending_acknowledgment_is_scoped_repeatable_and_survives_late_dispatch(
-    app, client, unauthenticated_client
+    app, client, unauthenticated_client, historical_legacy_target
 ):
     room_ids = _seed_devices(app)
     first_broadcast = _create(client, room_ids)
-    second_broadcast = _create(client, [room_ids[0]])
+    second_broadcast = historical_legacy_target(room_ids[0])
 
     first = _ack(unauthenticated_client, first_broadcast)
     assert first.status_code == 200

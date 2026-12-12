@@ -7,6 +7,7 @@ from sqlalchemy import select
 from database.extensions import db
 from database.models.emergency_broadcast import EmergencyCommandAttempt
 from services.activity_log.logs import add_log
+from services.emergency_command.events import commit_target
 from services.emergency_command.transitions import can_retry, transition_command
 from services.emergency_protocol.serial import (
     SerialEnvelopeError,
@@ -73,7 +74,7 @@ def record_transmission(device_id: str, command_id: int, *, attempt_id: int,
             if context.target.reservation_state == "UNRESOLVED":
                 destination = ("RETRY_READY" if can_retry(
                     context.command, context.target, now=now,
-                    max_attempts=cfg.max_attempts
+                    max_attempts=cfg.max_attempts, allow_held=True
                 ) else "UNKNOWN")
                 transition_command(context.command, context.target, destination,
                                    now=now, max_attempts=cfg.max_attempts)
@@ -82,7 +83,7 @@ def record_transmission(device_id: str, command_id: int, *, attempt_id: int,
                 device_id=device_id, room_id=context.target.room_id,
                 resource_type="emergency_command_attempt", resource_id=str(attempt_id),
                 details={"result": result, "error_code": parsed.error_code})
-        db.session.commit()
+        commit_target(context.target, "TX_REPORTED")
         return {"status": result, "duplicate": False, "conflict": False}
     except Exception:
         db.session.rollback()

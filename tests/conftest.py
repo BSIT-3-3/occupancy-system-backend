@@ -116,3 +116,21 @@ def occupancy_data(app):
             "device_id": device.device_id,
             "device_key": device_key,
         }
+
+
+@pytest.fixture
+def historical_legacy_target(app):
+    """Seed overlapping history that publication now rejects."""
+    from database.models.emergency_broadcast import (
+        EmergencyBroadcast,
+        EmergencyBroadcastTarget,
+    )
+
+    def seed(room_id):
+        with app.app_context():
+            row = EmergencyBroadcast(message_text="Historical", created_by=app.config["TEST_ADMIN_ID"])
+            row.targets = [EmergencyBroadcastTarget(room_id=room_id)]
+            db.session.add(row)
+            db.session.commit()
+            return row.broadcast_id
+    return seed

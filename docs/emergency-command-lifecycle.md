@@ -95,8 +95,6 @@ termination, and OPEN reconciliation blockers are not cleared here.
 Claim/lease orchestration and authenticated gateway evidence are implemented in
 EM-FIX-05.1.4. Resolve, Resolve All, individual Cancel and STOP recovery are
 implemented in EM-FIX-05.1.5; see emergency-administrator-lifecycle.md.
-Hold/Resume/Correction, reconciliation administration and realtime integration
-remain later work.
-The service assumes external key-provider availability but does not provision
-or store secrets. Direct privileged SQL can bypass service-level immutability;
-the application does not expose an EM1 mutation route.
+Scheduling, correction preparation and linked replacement, reconciliation and
+post-commit events are documented in emergency-administrator-lifecycle.md.
+Live publication remains disabled.

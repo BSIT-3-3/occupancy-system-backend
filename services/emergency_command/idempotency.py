@@ -16,9 +16,12 @@ def validate_idempotency_key(key: str) -> str:
     return key
 
 
-def publication_fingerprint(message_text: str, room_ids: tuple[int, ...]) -> str:
+def publication_fingerprint(message_text: str, room_ids: tuple[int, ...], original_id=None) -> str:
+    fields = {"message_text": message_text, "target_room_ids": room_ids}
+    if original_id is not None:
+        fields["supersedes_broadcast_id"] = original_id
     canonical = json.dumps(
-        {"message_text": message_text, "target_room_ids": room_ids},
+        fields,
         ensure_ascii=True, sort_keys=True, separators=(",", ":"),
     ).encode("ascii")
     return hashlib.sha256(canonical).hexdigest()

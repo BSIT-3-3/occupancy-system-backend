@@ -7,21 +7,31 @@ from database.extensions import db
 from database.models.emergency_broadcast import (
     EmergencyBroadcast,
     EmergencyBroadcastTarget,
+    EmergencyLegacyBlocker,
 )
 from database.models.room import Room
 from database.models.room_device import RoomDevice
 from services.activity_log.logs import add_log
+from services.emergency_command.eligibility import check_exposure
+from services.emergency_command.events import commit_events, lifecycle_hint
 from services.emergency_notification.events import (
     build_delivery_event_payload,
     get_delivery_progress,
     publish_delivery_event,
 )
-from services.errors import InvalidReferenceError
+from services.errors import ConflictError, InvalidReferenceError
 from services.notification.notifications import (
     add_notification,
     build_notification_created_payload,
     publish_notification_created,
 )
+
+
+def _uncleared():
+    return ~select(EmergencyLegacyBlocker.blocker_id).where(
+        EmergencyLegacyBlocker.target_id == EmergencyBroadcastTarget.target_id,
+        EmergencyLegacyBlocker.state == "CLEARED",
+    ).exists()
 
 
 def create_broadcast(
@@ -30,7 +40,9 @@ def create_broadcast(
     unique_device_ids = list(dict.fromkeys(target_device_ids))
     devices = (
         db.session.query(RoomDevice)
-        .filter(RoomDevice.device_id.in_(unique_device_ids))
+        .filter(or_(RoomDevice.device_id.in_(unique_device_ids),
+                    RoomDevice.room_id.in_(target_room_ids)))
+        .order_by(RoomDevice.device_id).with_for_update().populate_existing()
         .all()
     )
     device_map = {device.device_id: device for device in devices}
@@ -53,7 +65,8 @@ def create_broadcast(
             ]
         )
     )
-    rooms = db.session.query(Room).filter(Room.room_id.in_(unique_room_ids)).all()
+    rooms = (db.session.query(Room).filter(Room.room_id.in_(unique_room_ids))
+             .order_by(Room.room_id).with_for_update().populate_existing().all())
     room_map = {room.room_id: room for room in rooms}
     invalid_room_ids = [
         room_id
@@ -67,14 +80,14 @@ def create_broadcast(
         )
 
     try:
+        selected_device_by_room = {d.room_id: d.device_id for d in devices}
+        for room_id in sorted(unique_room_ids):
+            check_exposure(room_id, selected_device_by_room.get(room_id))
         broadcast = EmergencyBroadcast(
             message_text=message_text, created_by=created_by, protocol_mode="LEGACY"
         )
         db.session.add(broadcast)
         db.session.flush()
-        selected_device_by_room = {
-            device_map[device_id].room_id: device_id for device_id in unique_device_ids
-        }
         broadcast.targets = [
             EmergencyBroadcastTarget(
                 room_id=room_id,
@@ -84,6 +97,11 @@ def create_broadcast(
             for room_id in unique_room_ids
         ]
         db.session.flush()
+        for target in broadcast.targets:
+            db.session.add(EmergencyLegacyBlocker(
+                target_id=target.target_id, room_id=target.room_id,
+                device_id=target.recipient_device_id, state="OPEN",
+            ))
         changed_at = datetime.now(UTC)
         delivery_progress = get_delivery_progress(broadcast.broadcast_id)
         delivery_event_data = [
@@ -117,12 +135,13 @@ def create_broadcast(
             message="Emergency broadcast created",
         )
         notification_event_data = build_notification_created_payload(notification)
-        db.session.commit()
+        commit_events([lifecycle_hint(broadcast.broadcast_id, "LEGACY_PUBLISHED",
+                                      [t.target_id for t in broadcast.targets])])
         publish_notification_created(notification_event_data)
         for event_data in delivery_event_data:
             publish_delivery_event(event_data)
         return broadcast
-    except SQLAlchemyError:
+    except (ConflictError, SQLAlchemyError):
         db.session.rollback()
         raise
 
@@ -147,6 +166,7 @@ def record_dispatch(*, broadcast_id, room_id, device_id=None):
             .where(
                 EmergencyBroadcastTarget.broadcast_id == broadcast_id,
                 EmergencyBroadcastTarget.broadcast.has(protocol_mode="LEGACY"),
+                _uncleared(),
                 EmergencyBroadcastTarget.room_id == room_id,
                 EmergencyBroadcastTarget.delivery_status == "PENDING",
                 recipient_filter,
@@ -159,6 +179,7 @@ def record_dispatch(*, broadcast_id, room_id, device_id=None):
             .where(
                 EmergencyBroadcastTarget.broadcast_id == broadcast_id,
                 EmergencyBroadcastTarget.broadcast.has(protocol_mode="LEGACY"),
+                _uncleared(),
                 EmergencyBroadcastTarget.room_id == room_id,
                 EmergencyBroadcastTarget.delivery_status == "PENDING",
                 recipient_filter,
@@ -194,6 +215,7 @@ def record_dispatch(*, broadcast_id, room_id, device_id=None):
             select(EmergencyBroadcastTarget.delivery_status).where(
                 EmergencyBroadcastTarget.broadcast_id == broadcast_id,
                 EmergencyBroadcastTarget.broadcast.has(protocol_mode="LEGACY"),
+                _uncleared(),
                 EmergencyBroadcastTarget.room_id == room_id,
                 recipient_filter,
             )
@@ -210,6 +232,7 @@ def pending_for_device(device):
         .filter(
             EmergencyBroadcastTarget.room_id == device.room_id,
             EmergencyBroadcast.protocol_mode == "LEGACY",
+            _uncleared(),
             EmergencyBroadcastTarget.delivery_status == "PENDING",
             or_(
                 EmergencyBroadcastTarget.recipient_device_id.is_(None),
@@ -236,6 +259,7 @@ def record_failure(*, broadcast_id, room_id, reason, device_id=None):
             .where(
                 EmergencyBroadcastTarget.broadcast_id == broadcast_id,
                 EmergencyBroadcastTarget.broadcast.has(protocol_mode="LEGACY"),
+                _uncleared(),
                 EmergencyBroadcastTarget.room_id == room_id,
                 EmergencyBroadcastTarget.delivery_status.in_(("PENDING", "DISPATCHED")),
                 recipient_filter,
@@ -249,6 +273,7 @@ def record_failure(*, broadcast_id, room_id, reason, device_id=None):
             .where(
                 EmergencyBroadcastTarget.broadcast_id == broadcast_id,
                 EmergencyBroadcastTarget.broadcast.has(protocol_mode="LEGACY"),
+                _uncleared(),
                 EmergencyBroadcastTarget.room_id == room_id,
                 EmergencyBroadcastTarget.delivery_status.in_(("PENDING", "DISPATCHED")),
                 recipient_filter,
@@ -260,6 +285,7 @@ def record_failure(*, broadcast_id, room_id, reason, device_id=None):
             .where(
                 EmergencyBroadcastTarget.broadcast_id == broadcast_id,
                 EmergencyBroadcastTarget.broadcast.has(protocol_mode="LEGACY"),
+                _uncleared(),
                 EmergencyBroadcastTarget.room_id == room_id,
                 recipient_filter,
             )
@@ -327,6 +353,7 @@ def record_acknowledgment(
             .where(
                 EmergencyBroadcastTarget.broadcast_id == broadcast_id,
                 EmergencyBroadcastTarget.broadcast.has(protocol_mode="LEGACY"),
+                _uncleared(),
                 EmergencyBroadcastTarget.room_id == room_id,
                 EmergencyBroadcastTarget.delivery_status.in_(allowed_prior_statuses),
                 recipient_filter,
@@ -340,6 +367,7 @@ def record_acknowledgment(
             .where(
                 EmergencyBroadcastTarget.broadcast_id == broadcast_id,
                 EmergencyBroadcastTarget.broadcast.has(protocol_mode="LEGACY"),
+                _uncleared(),
                 EmergencyBroadcastTarget.room_id == room_id,
                 EmergencyBroadcastTarget.delivery_status.in_(allowed_prior_statuses),
                 recipient_filter,
@@ -375,6 +403,7 @@ def record_acknowledgment(
             .where(
                 EmergencyBroadcastTarget.broadcast_id == broadcast_id,
                 EmergencyBroadcastTarget.broadcast.has(protocol_mode="LEGACY"),
+                _uncleared(),
                 EmergencyBroadcastTarget.room_id == room_id,
                 recipient_filter,
             )

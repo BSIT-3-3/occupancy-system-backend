@@ -6,6 +6,7 @@ ASSISTANCE_UPDATED = "assistance.updated"
 DEVICE_STATUS_CHANGED = "device.status_changed"
 NOTIFICATION_CREATED = "notification.created"
 EMERGENCY_BROADCAST_UPDATED = "emergency.broadcast_updated"
+EMERGENCY_LIFECYCLE_UPDATED = "emergency.lifecycle_updated"
 
 SCHEMA_VERSION = 1
 
@@ -17,5 +18,6 @@ PUBLISHED_ADMIN_EVENTS = frozenset(
         DEVICE_STATUS_CHANGED,
         NOTIFICATION_CREATED,
         EMERGENCY_BROADCAST_UPDATED,
+        EMERGENCY_LIFECYCLE_UPDATED,
     }
 )

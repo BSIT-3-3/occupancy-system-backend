@@ -3,6 +3,7 @@ import hashlib
 import json
 from datetime import UTC, datetime
 
+from flask import current_app
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
@@ -16,13 +17,20 @@ from database.models.emergency_broadcast import (
 )
 from database.models.room_device import RoomDevice
 from services.activity_log.logs import add_log
-from services.errors import ConflictError, InvalidReferenceError, NotFoundError
+from services.emergency_gateway.config import utc_now
+from services.errors import (
+    ConflictError,
+    InvalidReferenceError,
+    NotFoundError,
+    ServiceError,
+)
 
 from .commands import ensure_stop_command
-from .eligibility import require_administrator
+from .eligibility import require_administrator, validate_locked_devices
+from .events import commit_events, commit_target, lifecycle_hint
 from .idempotency import validate_idempotency_key
 from .reservations import release_target_reservation
-from .transitions import _as_utc, attempts_for_command, transition_command
+from .transitions import _as_utc, attempts_for_command, can_retry, transition_command
 
 
 def _reason(value):
@@ -68,7 +76,21 @@ def project_target(target):
     commands = db.session.execute(select(EmergencyCommand)
         .where(EmergencyCommand.target_id == target.target_id)
         .order_by(EmergencyCommand.command_id)).scalars().all()
+    stop = next((c for c in commands if c.kind == "STOP"), None)
+    actions, reasons = [], []
+    if target.reservation_state == "RELEASED":
+        reasons.append("FINALIZED")
+    elif target.administrative_intent is None:
+        actions.extend(["RESOLVE", "CANCEL"])
+    else:
+        reasons.append("TERMINATION_PENDING")
+        if stop and stop.transmission_state in ("UNKNOWN", "REJECTED"):
+            actions.append("RECOVER_STOP")
     return {
+        "room_id": target.room_id, "version": target.version,
+        "available_actions": actions, "conflict_reasons": reasons,
+        "intent_at": _as_utc(target.intent_at).isoformat() if target.intent_at else None,
+        "finalized_at": _as_utc(target.finalized_at).isoformat() if target.finalized_at else None,
         "target_id": target.target_id, "device_id": target.recipient_device_id,
         "reservation_state": target.reservation_state,
         "intent": target.administrative_intent, "final_outcome": target.final_outcome,
@@ -83,8 +105,34 @@ def project_target(target):
             .order_by(EmergencyAcknowledgment.acknowledgment_id)).scalars()],
         "status": "FINALIZED" if target.reservation_state == "RELEASED" else "PENDING",
         "commands": [{"command_id": c.command_id, "kind": c.kind,
-                      "state": c.transmission_state} for c in commands],
+                      "state": c.transmission_state,
+                      "expires_at": _as_utc(c.expires_at).isoformat() if c.expires_at else None,
+                      "attempts": [{"ordinal": a.ordinal, "tx": a.transmission_result,
+                                    "ack": a.ack_result, "ack_at": (
+                                        _as_utc(a.acknowledged_at).isoformat()
+                                        if a.acknowledged_at else None)}
+                                   for a in attempts_for_command(c)]} for c in commands],
     }
+
+
+def validate_resume(pending, *, lock, now):
+    if any(t.administrative_intent for t in pending):
+        raise ConflictError("Termination is already pending")
+    devices = [db.session.get(RoomDevice, t.recipient_device_id) for t in pending]
+    if any(d is None or d.room_id != t.room_id for d, t in zip(devices, pending, strict=True)):
+        raise ConflictError("Pinned Room Node assignment changed")
+    try:
+        validate_locked_devices(tuple(t.room_id for t in pending), devices,
+            current_app.config.get("EM1_RADIO_KEY_PROVIDER"), lock=lock,
+            own_targets={t.recipient_device_id:t.target_id for t in pending})
+    except ServiceError as error:
+        raise ConflictError(str(error)) from error
+    if not any(a.kind == "ALERT" and a.transmission_state in (
+            "QUEUED", "RETRY_READY", "PERMITTED", "SENT_UNCONFIRMED")
+            and can_retry(a, t, now=now, allow_held=True,
+                          max_attempts=current_app.config.get("EM1_MAX_ATTEMPTS", 3))
+            for t in pending for a in t.commands):
+        raise ConflictError("No eligible unexpired ALERT remains")
 
 
 def read_broadcast(broadcast_id, *, actor_id):
@@ -92,32 +140,78 @@ def read_broadcast(broadcast_id, *, actor_id):
     broadcast = db.session.get(EmergencyBroadcast, broadcast_id)
     if broadcast is None or broadcast.protocol_mode != "EM1":
         raise NotFoundError("EM1 broadcast not found")
+    targets = sorted(broadcast.targets, key=lambda t: t.target_id)
+    pending = [t for t in targets if t.reservation_state == "UNRESOLVED"]
+    actions, reasons = [], []
+    if pending:
+        if any(t.administrative_intent is None for t in pending):
+            actions.append("RESOLVE_ALL")
+        if broadcast.schedule_state == "ACTIVE":
+            actions.append("HOLD")
+        elif broadcast.schedule_state == "HELD":
+            try:
+                validate_resume(pending, lock=False, now=utc_now())
+            except ConflictError as error:
+                reasons.append(str(error))
+            else:
+                actions.append("RESUME")
+        reasons.append("ORIGINAL_UNRESOLVED")
+    successor = db.session.scalar(select(EmergencyBroadcast.broadcast_id).where(
+        EmergencyBroadcast.supersedes_broadcast_id == broadcast_id))
+    prepared = db.session.scalar(select(EmergencyOperation.operation_id).where(
+        EmergencyOperation.broadcast_id == broadcast_id,
+        EmergencyOperation.scope == "CANCEL_BROADCAST")) is not None
+    if successor:
+        reasons.append("ALREADY_CORRECTED")
+    elif not prepared:
+        actions.append("PREPARE_CORRECTION")
+    if prepared and pending:
+        reasons.append("CORRECTION_PENDING")
     return {"broadcast_id": broadcast_id, "schedule_state": broadcast.schedule_state,
-            "targets": [project_target(t) for t in sorted(
-                broadcast.targets, key=lambda t: t.target_id)]}
+            "version": broadcast.version, "message_text": broadcast.message_text,
+            "supersedes_broadcast_id": broadcast.supersedes_broadcast_id,
+            "replacement_broadcast_id": successor,
+            "correction_ready": prepared and not pending and successor is None,
+            "available_actions": actions, "conflict_reasons": reasons,
+            "targets": [project_target(t) for t in targets]}
 
 
-def terminate(broadcast_id, *, target_id=None, intent, actor_id, reason, idempotency_key):
-    if intent not in ("RESOLVE", "CANCEL") or (intent == "CANCEL" and target_id is None):
+def terminate(broadcast_id, *, target_id=None, intent, actor_id, reason, idempotency_key,
+              correction=False, expected_version=None):
+    if correction and (intent != "CANCEL" or target_id is not None
+                       or type(expected_version) is not int or expected_version < 1):
+        raise InvalidReferenceError("Correction requires an expected broadcast version")
+    if intent not in ("RESOLVE", "CANCEL") or (intent == "CANCEL" and target_id is None and not correction):
         raise InvalidReferenceError("Unsupported termination operation")
     reason, key = _reason(reason), validate_idempotency_key(idempotency_key)
     scope = "RESOLVE_ALL" if target_id is None else intent + "_TARGET"
+    if correction:
+        scope = "CANCEL_BROADCAST"
+    fields = [broadcast_id, target_id, intent, reason]
+    if correction:
+        fields.append(expected_version)
     fingerprint = hashlib.sha256(json.dumps(
-        [broadcast_id, target_id, intent, reason], separators=(",", ":")
+        fields, separators=(",", ":")
     ).encode()).hexdigest()
     try:
         require_administrator(actor_id)
-        _, targets = _lock_broadcast(broadcast_id)
+        broadcast, targets = _lock_broadcast(broadcast_id)
         previous = _existing(scope, actor_id, key, fingerprint)
         if previous:
             result = previous.result_summary
             db.session.rollback()
             return result
+        if correction:
+            if broadcast.version != expected_version:
+                raise ConflictError("Broadcast version changed")
+            if db.session.scalar(select(EmergencyOperation.operation_id).where(
+                    EmergencyOperation.scope == scope, EmergencyOperation.broadcast_id == broadcast_id)):
+                raise ConflictError("Correction already prepared")
         if target_id is not None:
             targets = [t for t in targets if t.target_id == target_id]
             if not targets:
                 raise NotFoundError("Target not found in broadcast")
-        now, results = datetime.now(UTC), []
+        now, results, changed = datetime.now(UTC), [], []
         for target in targets:
             if target.reservation_state == "RELEASED":
                 results.append(project_target(target))
@@ -131,6 +225,7 @@ def terminate(broadcast_id, *, target_id=None, intent, actor_id, reason, idempot
             target.administrative_intent = intent
             target.intent_at = target.intent_at or now
             if first_intent:
+                changed.append(target.target_id)
                 target.version += 1
             if intent == "RESOLVE":
                 acknowledgment = db.session.execute(select(EmergencyAcknowledgment).where(
@@ -150,7 +245,12 @@ def terminate(broadcast_id, *, target_id=None, intent, actor_id, reason, idempot
             else:
                 ensure_stop_command(target.target_id, actor_id=actor_id)
             results.append(project_target(target))
-        result = {"broadcast_id": broadcast_id, "intent": intent, "targets": results}
+        if changed or correction:
+            broadcast.version += 1
+        result = {"broadcast_id": broadcast_id, "intent": intent, "targets": results,
+                  "version": broadcast.version}
+        if correction:
+            result["correction_ready"] = all(t.reservation_state == "RELEASED" for t in targets)
         operation = EmergencyOperation(scope=scope, actor_id=actor_id, idempotency_key=key,
             request_fingerprint=fingerprint, broadcast_id=broadcast_id,
             target_id=target_id, result_summary=result)
@@ -160,7 +260,8 @@ def terminate(broadcast_id, *, target_id=None, intent, actor_id, reason, idempot
             source_key=f"em1_admin:{operation.operation_id}", actor_id=str(actor_id),
             resource_type="emergency_broadcast", resource_id=str(broadcast_id),
             details={"intent": intent, "reason": reason, "targets": results})
-        db.session.commit()
+        commit_events([lifecycle_hint(broadcast_id, "CORRECTION_PREPARED" if correction else intent,
+                                      changed)] if changed or correction else [])
         return result
     except IntegrityError as error:
         db.session.rollback()
@@ -208,7 +309,7 @@ def recover_stop(command_id, *, actor_id, reason, idempotency_key):
             source_key=f"em1_recovery_reason:{operation.operation_id}",
             actor_id=str(actor_id), resource_type="emergency_command",
             resource_id=str(command_id), details={"reason": reason, "attempt_limit": limit})
-        db.session.commit()
+        commit_target(target, "STOP_RECOVERY")
         return result
     except IntegrityError as error:
         db.session.rollback()

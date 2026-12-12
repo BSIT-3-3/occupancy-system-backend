@@ -56,7 +56,7 @@ Simulation defaults are a 30-second claim lease, 2-second send permit, 4-second
 ACK timeout, and three automatic attempts. They are configurable as
 `EM1_LEASE_SECONDS`, `EM1_PERMIT_SECONDS`, `EM1_ACK_SECONDS`, and
 `EM1_MAX_ATTEMPTS`; they are not validated hardware settings. The permit ends
-no later than its lease. ALERT's five-minute publication expiry is independent
+no later than its lease or the ALERT expiry, whichever comes first. ALERT's five-minute publication expiry is independent
 of these durations. STOP has no automatic expiry.
 
 ## Evidence and recovery
@@ -85,7 +85,8 @@ gateway routes remain restricted to LEGACY broadcasts.
 ## Remaining work
 
 Administrator Resolve/Resolve All/Cancel and STOP recovery are implemented in
-EM-FIX-05.1.5. Hold/Resume/Correction, live Gateway Bridge and
+EM-FIX-05.1.5. Scheduling, correction and reconciliation are documented in
+emergency-administrator-lifecycle.md. Live Gateway Bridge and
 Node Simulator integration, firmware compatibility, physical radio validation,
 operational key provisioning, and deployment configuration remain outside this
 phase. The simulator gate is deliberately unavailable in operational Flask

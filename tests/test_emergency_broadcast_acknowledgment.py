@@ -22,7 +22,7 @@ def _create_broadcast(client, room_ids):
     return response.json["broadcast_id"]
 
 
-def test_acknowledgment_updates_only_one_pair_and_preserves_timestamp(app, client):
+def test_acknowledgment_updates_only_one_pair_and_preserves_timestamp(app, client, historical_legacy_target):
     with app.app_context():
         rooms = [
             Room(room_number="101", room_name="Room 101"),
@@ -33,7 +33,7 @@ def test_acknowledgment_updates_only_one_pair_and_preserves_timestamp(app, clien
         room_ids = [room.room_id for room in rooms]
 
     first_broadcast_id = _create_broadcast(client, room_ids)
-    second_broadcast_id = _create_broadcast(client, [room_ids[0]])
+    second_broadcast_id = historical_legacy_target(room_ids[0])
 
     with app.app_context():
         assert (
