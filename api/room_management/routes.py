@@ -481,5 +481,7 @@ def delete_room(room_id):
             return error_response("Room not found", 404)
         room_service.deactivate_room(room)
         return success_response({"message": "Room deactivated", "room_id": room_id})
+    except ServiceError as error:
+        return service_error_response(error)
     except SQLAlchemyError as error:
         return database_error_response("room.deactivate", error)

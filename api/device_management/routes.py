@@ -492,5 +492,7 @@ def delete_device(device_id):
         return success_response(
             {"message": "Device deactivated", "device_id": device_id}
         )
+    except ServiceError as error:
+        return service_error_response(error)
     except SQLAlchemyError as error:
         return database_error_response("device.deactivate", error)

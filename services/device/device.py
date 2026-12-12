@@ -3,7 +3,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from database.extensions import db
 from database.models.room import Room
 from database.models.room_device import RoomDevice
-from services.errors import ConflictError, NotFoundError
+from services.emergency_command.eligibility import (
+    lock_device_row,
+    lock_device_without_unresolved_emergency,
+    require_no_unresolved_emergency,
+)
+from services.errors import ConflictError, NotFoundError, ServiceError
 
 
 def list_devices():
@@ -67,6 +72,12 @@ def create_device(data):
 
 def update_device(device, data):
     try:
+        if "room_id" in data or "registration_status" in data:
+            device = lock_device_row(device.device_id)
+            if (("room_id" in data and data["room_id"] != device.room_id)
+                    or ("registration_status" in data
+                        and data["registration_status"] != "REGISTERED")):
+                require_no_unresolved_emergency(device)
         if "device_code" in data:
             duplicate = (
                 db.session.query(RoomDevice.device_id)
@@ -92,6 +103,9 @@ def update_device(device, data):
 
         db.session.commit()
         return device
+    except ServiceError:
+        db.session.rollback()
+        raise
     except SQLAlchemyError:
         db.session.rollback()
         raise
@@ -99,9 +113,13 @@ def update_device(device, data):
 
 def deactivate_device(device):
     try:
+        device = lock_device_without_unresolved_emergency(device.device_id)
         device.registration_status = "DEACTIVATED"
         db.session.commit()
         return device
+    except ServiceError:
+        db.session.rollback()
+        raise
     except SQLAlchemyError:
         db.session.rollback()
         raise

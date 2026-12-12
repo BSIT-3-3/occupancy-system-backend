@@ -1,10 +1,14 @@
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import joinedload
 
 from database.extensions import db
 from database.models.room import Room
 from database.models.room_device import RoomDevice
-from services.errors import ConflictError
+from services.emergency_command.eligibility import (
+    lock_device_without_unresolved_emergency,
+)
+from services.errors import ConflictError, ServiceError
 
 
 def list_rooms():
@@ -45,6 +49,11 @@ def create_room(data):
 
 def update_room(room, data):
     try:
+        if data.get("is_active") is False:
+            _deactivate_assigned_device(room)
+            db.session.execute(
+                select(Room).where(Room.room_id == room.room_id).with_for_update()
+            ).scalar_one()
         if "room_number" in data:
             duplicate = (
                 db.session.query(Room.room_id)
@@ -62,11 +71,12 @@ def update_room(room, data):
             room.room_name = data["room_name"]
         if "is_active" in data:
             room.is_active = data["is_active"]
-            if data["is_active"] is False:
-                _deactivate_assigned_device(room)
 
         db.session.commit()
         return room
+    except ServiceError:
+        db.session.rollback()
+        raise
     except SQLAlchemyError:
         db.session.rollback()
         raise
@@ -74,10 +84,16 @@ def update_room(room, data):
 
 def deactivate_room(room):
     try:
-        room.is_active = False
         _deactivate_assigned_device(room)
+        db.session.execute(
+            select(Room).where(Room.room_id == room.room_id).with_for_update()
+        ).scalar_one()
+        room.is_active = False
         db.session.commit()
         return room
+    except ServiceError:
+        db.session.rollback()
+        raise
     except SQLAlchemyError:
         db.session.rollback()
         raise
@@ -101,4 +117,5 @@ def _deactivate_assigned_device(room):
         .first()
     )
     if device is not None:
+        device = lock_device_without_unresolved_emergency(device.device_id)
         device.registration_status = "DEACTIVATED"

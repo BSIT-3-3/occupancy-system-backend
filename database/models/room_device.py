@@ -18,11 +18,22 @@ class RoomDevice(db.Model):
         db.String(10), nullable=False, default="UNKNOWN", server_default="UNKNOWN"
     )
     last_communication_at = db.Column(db.DateTime(timezone=True))
+    radio_address = db.Column(db.Integer)
+    radio_key_id = db.Column(db.Integer)
 
     __table_args__ = (
+        db.UniqueConstraint("radio_address", name="uq_room_device_radio_address"),
         db.CheckConstraint(
             "current_status IN ('UNKNOWN', 'ONLINE', 'OFFLINE')",
             name="ck_room_device_current_status",
+        ),
+        db.CheckConstraint(
+            "radio_address IS NULL OR radio_address BETWEEN 1 AND 65534",
+            name="ck_room_device_radio_address",
+        ),
+        db.CheckConstraint(
+            "radio_key_id IS NULL OR radio_key_id BETWEEN 1 AND 255",
+            name="ck_room_device_radio_key_id",
         ),
 
     )

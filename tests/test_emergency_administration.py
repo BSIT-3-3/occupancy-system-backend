@@ -1,0 +1,161 @@
+"""Administrator termination and recovery contract regression tests."""
+import io
+import json
+
+import pytest
+from test_emergency_gateway_em1 import (
+    authorize,
+    claim,
+    headers,
+    node_ack,
+    node_challenge,
+    path,
+)
+from test_emergency_gateway_em1 import setup_em1 as setup_em1  # noqa: PLC0414 -- pytest fixture
+
+from database.extensions import db
+from database.models.emergency_broadcast import (
+    EmergencyAcknowledgment,
+    EmergencyCommand,
+)
+from services.emergency_protocol.constants import AckResult
+
+
+def admin_path(ids, action):
+    return f"/api/admin/em1/broadcasts/{ids['broadcast_id']}/targets/{ids['target_id']}/{action}"
+
+
+def enrich(app, ids):
+    with app.app_context():
+        ids["broadcast_id"] = db.session.get(EmergencyCommand, ids["alert_id"]).target.broadcast_id
+    return ids
+
+
+def action(client, url, key="action-one", reason="Emergency addressed"):
+    return client.post(url, json={"reason": reason}, headers={"Idempotency-Key": key})
+
+
+def test_resolve_never_permitted_is_atomic_idempotent_and_authenticated(setup_em1):
+    app, client, _, _, ids = setup_em1
+    enrich(app, ids)
+    url = admin_path(ids, "resolve")
+    assert app.test_client().post(url, json={"reason": "done"}).status_code == 401
+    first = action(client, url)
+    assert first.status_code == 200, first.json
+    assert first.json["targets"][0]["termination_evidence"] == "NEVER_PERMITTED"
+    assert action(client, url).json == first.json
+    assert action(client, url, reason="changed").status_code == 409
+    with app.app_context():
+        assert db.session.query(EmergencyAcknowledgment).filter_by(method="ADMIN").count() == 1
+        assert db.session.query(EmergencyCommand).filter_by(kind="STOP").count() == 0
+    read = client.get(f"/api/admin/em1/broadcasts/{ids['broadcast_id']}")
+    assert read.json["targets"][0]["status"] == "FINALIZED"
+
+
+def test_cancel_suppresses_authorization_and_resolve_conflicts(setup_em1):
+    app, client, clock, _, ids = setup_em1
+    enrich(app, ids)
+    claimed = claim(client, ids["alert_id"]).json
+    permit = authorize(client, ids["alert_id"], claimed)
+    assert permit.status_code == 200
+    cancelled = action(client, admin_path(ids, "cancel"))
+    assert cancelled.status_code == 200
+    assert cancelled.json["targets"][0]["status"] == "PENDING"
+    assert authorize(client, ids["alert_id"], claimed).status_code == 409
+    assert action(client, admin_path(ids, "resolve")).status_code == 409
+    bulk = action(client, f"/api/admin/em1/broadcasts/{ids['broadcast_id']}/resolve-all")
+    assert bulk.json["targets"][0]["status"] == "CONFLICT"
+    clock.advance(5)
+
+
+def rejected_stop(setup):
+    app, client, clock, _, ids = setup
+    enrich(app, ids)
+    claimed = claim(client, ids["alert_id"]).json
+    assert authorize(client, ids["alert_id"], claimed).status_code == 200
+    result = action(client, admin_path(ids, "resolve"))
+    stop_id = next(c["command_id"] for c in result.json["targets"][0]["commands"] if c["kind"] == "STOP")
+    clock.advance(5)
+    claimed = claim(client, stop_id).json
+    permit = authorize(client, stop_id, claimed,
+                       challenge=node_challenge(claimed, token=b"stop0001")).json
+    response = client.post(path("EM-GW-1", "emergency-command-acks"),
+        json={"frame_b64": node_ack(permit, AckResult.REJECTED_BUSY)}, headers=headers())
+    assert response.status_code == 200
+    return stop_id
+
+
+@pytest.mark.parametrize("finish", ["ack", "timeout"])
+def test_rejected_stop_recovery_grants_exactly_one_attempt(setup_em1, finish):
+    app, client, clock, _, _ids = setup_em1
+    stop_id = rejected_stop(setup_em1)
+    url = f"/api/admin/em1/commands/{stop_id}/recover"
+    recovered = action(client, url, key="recovery")
+    assert recovered.status_code == 200, recovered.json
+    assert action(client, url, key="recovery").json == recovered.json
+    assert action(client, url, key="second-recovery").status_code == 409
+    with app.app_context():
+        generation = db.session.get(EmergencyCommand, stop_id).claim_generation
+    claimed = claim(client, stop_id, expected_generation=generation, request_id="recovered").json
+    permit = authorize(client, stop_id, claimed,
+                       challenge=node_challenge(claimed, token=b"stop0002"))
+    assert permit.status_code == 200, permit.json
+    if finish == "ack":
+        response = client.post(path("EM-GW-1", "emergency-command-acks"),
+            json={"frame_b64": node_ack(permit.json, AckResult.STOPPED)}, headers=headers())
+        assert response.status_code == 200
+    else:
+        clock.advance(5)
+        assert client.get(path("EM-GW-1", "emergency-commands/available"),
+                          headers=headers()).json["items"] == []
+    with app.app_context():
+        command = db.session.get(EmergencyCommand, stop_id)
+        assert command.transmission_state == ("ACK_STOPPED" if finish == "ack" else "UNKNOWN")
+        assert len(command.attempts) == 2
+        assert command.attempts[0].ack_result == "REJECTED_BUSY"
+
+
+def test_unknown_length_gateway_body_is_bounded(setup_em1):
+    _, client, _, _, ids = setup_em1
+    raw = json.dumps({"padding": "x" * 1500}).encode()
+    response = client.open(path("EM-GW-1", f"emergency-commands/{ids['alert_id']}/claim"),
+        method="POST", content_type="application/json", headers=headers(),
+        environ_overrides={"CONTENT_LENGTH": "", "wsgi.input_terminated": True,
+                           "wsgi.input": io.BytesIO(raw)})
+    assert response.status_code == 413
+
+def test_bulk_results_preserve_final_targets_and_cancel_outcome(setup_em1):
+    app, client, _, provider, ids = setup_em1
+    enrich(app, ids)
+    assert action(client, admin_path(ids, "cancel")).json["targets"][0]["final_outcome"] == "CANCELLED"
+    from services.emergency_command.publication import publish_em1
+    with app.app_context():
+        broadcast = publish_em1(message_text="Evacuate", target_room_ids=ids["room_ids"],
+            actor_id=app.config["TEST_ADMIN_ID"], idempotency_key="bulk",
+            key_provider=provider)
+        broadcast_id = broadcast.broadcast_id
+        target_id = broadcast.targets[0].target_id
+    cancel_url = f"/api/admin/em1/broadcasts/{broadcast_id}/targets/{target_id}/cancel"
+    assert action(client, cancel_url, key="bulk-cancel").status_code == 200
+    result = action(client, f"/api/admin/em1/broadcasts/{broadcast_id}/resolve-all",
+                    key="bulk-resolve")
+    assert result.status_code == 200
+    assert {t["final_outcome"] for t in result.json["targets"]} == {"CANCELLED", "RESOLVED"}
+    assert all(t["status"] == "FINALIZED" for t in result.json["targets"])
+
+
+def test_admin_validation_and_inactive_administrator(setup_em1):
+    app, client, _, _, ids = setup_em1
+    enrich(app, ids)
+    url = admin_path(ids, "resolve")
+    assert action(client, url, reason=" ").status_code == 400
+    assert client.post(url, json={"reason": "done"}).status_code == 400
+    assert action(client, url.replace(str(ids["target_id"]) + "/resolve",
+                                      "999999/resolve")).status_code == 404
+    from database.models.user import User
+    with app.app_context():
+        db.session.get(User, app.config["TEST_ADMIN_ID"]).status = "INACTIVE"
+        db.session.commit()
+    assert action(client, url).status_code == 403
+
+

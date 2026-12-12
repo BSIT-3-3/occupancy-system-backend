@@ -1,0 +1,33 @@
+"""EM1 wire constants; no transport or lifecycle state."""
+
+from enum import IntEnum
+
+MAGIC = b"EM"
+VERSION = 1
+AUTH_DOMAIN = b"EM1\x00"
+HEADER_SIZE = 24
+TAG_SIZE = 16
+MIN_FRAME_SIZE = HEADER_SIZE + TAG_SIZE
+MAX_ALERT_BYTES = 60
+MAX_FRAME_SIZE = MIN_FRAME_SIZE + MAX_ALERT_BYTES
+MAX_COMMAND_ID = (1 << 63) - 1
+MAX_RADIO_ADDRESS = 65534
+MAX_KEY_ID = 255
+MAX_SERIAL_LINE = 160
+
+
+class Opcode(IntEnum):
+    CHALLENGE_REQ = 0x01
+    CHALLENGE = 0x02
+    ALERT = 0x10
+    STOP = 0x11
+    ACK = 0x20
+    LOCAL_TERMINATED = 0x21
+    REPORT_RECEIPT = 0x22
+
+
+class AckResult(IntEnum):
+    ACTIVATED = 0x01
+    STOPPED = 0x02
+    REJECTED_CAPACITY = 0x03
+    REJECTED_BUSY = 0x04

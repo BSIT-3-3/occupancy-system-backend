@@ -3,6 +3,8 @@ from api.authentication.routes import auth_bp
 from api.dashboard.routes import dashboard_bp
 from api.device_management.routes import device_management_bp
 from api.device_monitoring.routes import device_monitoring_bp
+from api.emergency_command.routes import em1_admin_bp
+from api.emergency_gateway.routes import em1_gateway_bp
 from api.emergency_notification.routes import (
     emergency_broadcast_api_bp,
     emergency_broadcast_bp,
@@ -38,6 +40,8 @@ def register_blueprints(app):
         emergency_broadcast_bp,
         emergency_broadcast_api_bp,
         emergency_broadcast_gateway_bp,
+        em1_gateway_bp,
+        em1_admin_bp,
         roles_bp,
     ):
         app.register_blueprint(blueprint)
