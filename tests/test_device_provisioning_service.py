@@ -15,7 +15,6 @@ from database.models.device_provisioning import (
 from database.models.emergency_broadcast import (
     EmergencyBroadcast,
     EmergencyBroadcastTarget,
-    EmergencyLegacyBlocker,
 )
 from database.models.room import Room
 from database.models.room_device import RoomDevice
@@ -257,27 +256,36 @@ def test_database_enforces_credential_uniqueness(app, device_pair):
 def test_physical_verification_remains_disabled(app, device_pair):
     actor, _, _, store = device_pair
     with app.app_context():
+        with pytest.raises(ConfigurationError, match="Physical"):
+            start_enrollment("PROV-D1", actor_id=actor, idempotency_key="physical",
+                             device_kind="PHYSICAL", secret_store=store)
+        app.config["EM1_PHYSICAL_TEST_PREP_ENABLED"] = True
         row = start_enrollment("PROV-D1", actor_id=actor, idempotency_key="physical",
                                device_kind="PHYSICAL", secret_store=store)
         issue_configuration(row["enrollment_id"], actor_id=actor, reference="offline-install")
-        with pytest.raises(ConfigurationError, match="Physical"):
-            create_challenge(row["enrollment_id"], actor_id=actor, purpose="RADIO")
+        _verify(actor, store, row["enrollment_id"])
+        activated = activate_enrollment(row["enrollment_id"], actor_id=actor,
+                                        secret_store=store)
+        assert activated["stage"] == "ACTIVE"
+        from simulation.dynamic import DynamicPhysicalDeviceSet
+        app.config["EM1_PHYSICAL_TEST_TRANSMIT_ENABLED"] = False
+        assert "PROV-D1" not in DynamicPhysicalDeviceSet()
+        status = read_provisioning_status("PROV-D1", actor_id=actor, secret_store=store)
+        assert "PHYSICAL_TEST_TRANSMIT_DISABLED" in status["missing_requirements"]
+        app.config["EM1_PHYSICAL_TEST_TRANSMIT_ENABLED"] = True
+        assert "PROV-D1" in DynamicPhysicalDeviceSet()
 
 
-def test_legacy_room_blocker_prevents_enrollment(app, device_pair):
+def test_physical_nano_identity_rejected_before_staging(app, device_pair):
     actor, room_id, _, store = device_pair
     with app.app_context():
-        broadcast = EmergencyBroadcast(message_text="Historical", created_by=actor)
-        db.session.add(broadcast)
-        db.session.flush()
-        target = EmergencyBroadcastTarget(broadcast_id=broadcast.broadcast_id,
-                                          room_id=room_id)
-        db.session.add(target)
-        db.session.flush()
-        db.session.add(EmergencyLegacyBlocker(target_id=target.target_id, room_id=room_id))
+        app.config["EM1_PHYSICAL_TEST_PREP_ENABLED"] = True
+        room = db.session.get(Room, room_id)
+        room.room_number = "ROOM-NUMBER-TOO-LONG"
         db.session.commit()
-        with pytest.raises(ConflictError, match="legacy exposure"):
-            _begin(actor, store)
+        with pytest.raises(ConflictError, match="Physical Nano identity"):
+            start_enrollment("PROV-D1", actor_id=actor, idempotency_key="physical",
+                             device_kind="PHYSICAL", secret_store=store)
         assert db.session.scalar(select(db.func.count()).select_from(DeviceEnrollment)) == 0
 
 
@@ -295,5 +303,5 @@ def test_simulated_enrollment_respects_five_node_capacity(app, device_pair):
         db.session.commit()
         for number in range(1, 6):
             _begin(actor, store, device=f"PROV-D{number}", key=f"capacity-{number}")
-        with pytest.raises(ConflictError, match="Five simulated"):
+        with pytest.raises(ConflictError, match="Five Room Nodes"):
             _begin(actor, store, device="PROV-D6", key="capacity-six")

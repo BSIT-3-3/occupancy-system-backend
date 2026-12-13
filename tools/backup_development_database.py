@@ -39,7 +39,7 @@ def main():
     engine = create_engine(source)
     with engine.connect() as connection:
         revision = connection.scalar(text("SELECT version_num FROM alembic_version"))
-    if revision != "e5f1a1b2c3d4":
+    if revision != "f4e8c2a19b67":
         raise SystemExit("Main database revision changed; re-review before backup/migration")
     before = _counts(engine)
     directory = BACKUP_DIR.resolve()

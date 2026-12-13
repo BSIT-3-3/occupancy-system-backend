@@ -78,7 +78,7 @@ def test_dynamic_onboarding_emergency_rotation_and_restart(tmp_path, monkeypatch
                           "DEVICE_PROVISIONING_SECRET_DIR": str(secret_dir)})
         register_blueprints(app)
         with app.app_context():
-            upgrade(directory="migrations", revision="d2a7c1e9f405")
+            upgrade(directory="migrations", revision="head")
             role = db.session.scalar(select(Role).where(Role.role_name == "ADMIN"))
             admin = User(username="dynamic-pg-admin", password="test-only",
                          role_id=role.role_id, status="ACTIVE")
@@ -188,6 +188,9 @@ def test_dynamic_onboarding_emergency_rotation_and_restart(tmp_path, monkeypatch
 
         _until(lambda: first_node.alarm and detail().get("targets", [{}])[0].get(
             "delivery_status") == "ACKNOWLEDGED")
+        runtime.upstream.update_node("101", "assistance", first_node.press_button())
+        assert first_node.alarm
+        assert detail()["targets"][0]["reservation_state"] == "UNRESOLVED"
         resolved = requests.post(
             base + f"/api/admin/em1/broadcasts/{broadcast_id}/resolve-all",
             json={"reason": "dynamic acceptance"},
@@ -213,7 +216,8 @@ def test_dynamic_onboarding_emergency_rotation_and_restart(tmp_path, monkeypatch
         assert runtime.nodes["102"].state["epoch"] == 1
         with app.app_context():
             assert db.session.scalar(text("SELECT count(*) FROM room_device")) == 2
-            assert db.session.scalar(text("SELECT count(*) FROM emergency_legacy_blocker")) == 0
+            assert db.session.scalar(text(
+                "SELECT count(*) FROM emergency_broadcast WHERE protocol_mode <> 'EM1'")) == 0
             db.session.remove()
         assert hashlib.sha256(bytes.fromhex(dynamic.load_agent(identity)["agent_secret"])).hexdigest() \
             == fingerprint

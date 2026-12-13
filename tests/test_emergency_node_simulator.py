@@ -93,25 +93,16 @@ def test_challenge_auth_expiry_and_restart(node):
     assert restarted.receive(alert) == []
 
 
-def test_button_report_persists_retries_and_requires_matching_signed_receipt(node):
+def test_button_controls_assistance_without_terminating_emergency(node):
     node.receive(command(node, Opcode.ALERT, 1, b"A"))
-    assert node.press_button()
-    report = node.reports_due()[0]
+    assert node.press_button() == "REQUESTED"
+    assert node.alarm
     assert node.reports_due() == []
+    assert node.press_button() == "NONE"
+    assert node.alarm
     restarted = SimulatedNode("SIM1", 1, 1, b"A" * 32, node.path)
-    assert restarted.reports_due() == [report]
-    frame = decoded(node, report)
-    wrong = signed(node, Opcode.REPORT_RECEIPT, 2, frame.freshness_token, frame.payload)
-    restarted.receive(wrong)
-    assert restarted.state["pending"]
-    receipt = signed(node, Opcode.REPORT_RECEIPT, 1, frame.freshness_token, frame.payload)
-    invalid = bytearray(receipt)
-    invalid[-1] ^= 1
-    restarted.receive(bytes(invalid))
-    assert restarted.state["pending"]
-    restarted.receive(receipt)
-    assert not restarted.state["pending"]
-    assert not restarted.alarm
+    assert restarted.alarm
+    assert restarted.reports_due() == []
 
 
 def test_persistence_before_ack_survives_interruption(node):
@@ -165,11 +156,10 @@ def test_actual_bridge_node_and_backend_routes(setup_em1, tmp_path):
             time.sleep(0.01)
         assert node.state["active"] == ids["alert_id"]
         node.press_button()
-        deadline = time.monotonic() + 4
-        while node.state["pending"] and time.monotonic() < deadline:
-            time.sleep(0.01)
+        assert node.assistance == "REQUESTED"
+        assert node.alarm
         assert not node.state["pending"]
-        assert any(path.endswith("/emergency-node-events") for _, path in api.completed)
+        assert not any(path.endswith("/emergency-node-events") for _, path in api.completed)
     finally:
         runtime.stop()
 
@@ -223,7 +213,7 @@ def test_console_rejects_overlapping_publication_without_exiting(tmp_path, monke
     assert "EM-SIM-1 online True" in output
 
 
-def test_bridge_restart_recovers_persistent_report(setup_em1, tmp_path):
+def test_bridge_restart_keeps_alarm_after_assistance_button(setup_em1, tmp_path):
     app, _, clock, _, _ids = setup_em1
     node = SimulatedNode("EM-GW-1", 1, 1, KEY, tmp_path / "node.json")
     api = LocalApi(app)
@@ -243,11 +233,10 @@ def test_bridge_restart_recovers_persistent_report(setup_em1, tmp_path):
         first.stop()
     node.press_button()
     restarted = SimulatedNode("EM-GW-1", 1, 1, KEY, node.path)
+    assert restarted.alarm
     second = start(SimulatedGateway([restarted]))
     try:
-        deadline = time.monotonic() + 4
-        while restarted.state["pending"] and time.monotonic() < deadline:
-            time.sleep(0.01)
+        assert restarted.alarm
         assert not restarted.state["pending"]
     finally:
         second.stop()

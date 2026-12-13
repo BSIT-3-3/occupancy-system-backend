@@ -126,7 +126,7 @@ def run(storage, *, network=False, initialize=False, port=5001):
                 if isinstance(logger, logging.Logger)
             }
             try:
-                upgrade(directory="migrations", revision="e5f1a1b2c3d4")
+                upgrade(directory="migrations", revision="head")
             finally:
                 root_logger.handlers = root_logging[0]
                 root_logger.setLevel(root_logging[1])
@@ -361,7 +361,7 @@ def run(storage, *, network=False, initialize=False, port=5001):
                         node.online = command == "online"
                         (upstream.resume_node if node.online else upstream.pause_node)(room)
                     elif command == "button":
-                        node.press_button()
+                        upstream.update_node(room, "assistance", node.press_button())
                     elif command == "reject-stop":
                         node.reject_next_stop()
                     elif command == "restart":
@@ -373,6 +373,8 @@ def run(storage, *, network=False, initialize=False, port=5001):
                         field = "occupancy" if command in ("occupied", "available") else "assistance"
                         value = {"occupied": "OCCUPIED", "available": "AVAILABLE",
                                  "help": "REQUESTED", "clear": "NONE"}[command]
+                        if field == "assistance":
+                            node.assistance = value
                         setattr(node, field, value)
                         upstream.update_node(room, field, value)
                     else:

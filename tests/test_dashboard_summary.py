@@ -35,7 +35,11 @@ def test_dashboard_summary_uses_current_database_state(
             device_code="CODE101",
             registration_status="REGISTERED",
         )
-        db.session.add(device)
+        emergency_device = RoomDevice(
+            device_id="DEV102", room_id=occupied.room_id,
+            device_code="CODE102", registration_status="REGISTERED",
+        )
+        db.session.add_all((device, emergency_device))
         db.session.flush()
         db.session.add(
             AssistanceRequest(
@@ -43,11 +47,13 @@ def test_dashboard_summary_uses_current_database_state(
             )
         )
         broadcast = EmergencyBroadcast(
-            message_text="Evacuate", created_by=app.config["TEST_ADMIN_ID"]
+            message_text="Evacuate", created_by=app.config["TEST_ADMIN_ID"],
+            schedule_state="ACTIVE",
         )
         broadcast.targets.append(
             EmergencyBroadcastTarget(
-                room_id=occupied.room_id, delivery_status="PENDING"
+                room_id=occupied.room_id, recipient_device_id=emergency_device.device_id,
+                reservation_state="UNRESOLVED", delivery_status="PENDING"
             )
         )
         db.session.add(broadcast)
@@ -69,7 +75,7 @@ def test_dashboard_summary_uses_current_database_state(
     assert body["assistance_counts"]["active_count"] == 1
     assert body["active_emergency_count"] == 1
     assert body["emergency_alerts"][0]["message_text"] == "Evacuate"
-    assert body["device_counts"]["registered_count"] == 1
+    assert body["device_counts"]["registered_count"] == 2
     assert (
         next(room for room in body["rooms"] if room["room_id"] == available_id)[
             "device"

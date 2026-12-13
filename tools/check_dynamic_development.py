@@ -1,7 +1,7 @@
 """Non-mutating startup check for the normal local development server."""
 
 from server import app, development_simulation
-from simulation.dev_runtime import _base_url
+from simulation.development import _base_url
 
 
 def main():

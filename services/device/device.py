@@ -68,6 +68,9 @@ def create_device(data):
         if "device_kind" in data:
             from database.models.device_provisioning import DeviceProvisioningProfile
 
+            # The profile references this device, but the models have no mapped
+            # relationship for SQLAlchemy to infer their insert order.
+            db.session.flush()
             db.session.add(DeviceProvisioningProfile(
                 device_id=device.device_id, device_kind=data["device_kind"]))
         db.session.commit()

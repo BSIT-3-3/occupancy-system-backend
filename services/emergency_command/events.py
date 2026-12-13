@@ -3,7 +3,7 @@
 from database.extensions import db
 from realtime.event_names import EMERGENCY_LIFECYCLE_UPDATED
 from realtime.publisher import publish_admin_event
-from services.emergency_notification.events import (
+from services.emergency_command.delivery_events import (
     build_delivery_event_payload,
     publish_delivery_event,
 )

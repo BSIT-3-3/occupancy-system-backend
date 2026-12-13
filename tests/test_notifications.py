@@ -213,37 +213,3 @@ def test_direct_occupancy_notifies_only_on_status_change(
         )
     items = client.get("/api/notifications").json["items"]
     assert [item["notification_type"] for item in items] == ["OCCUPANCY_CHANGED"]
-
-
-def test_broadcast_and_first_gateway_failure_create_notifications(
-    app, client, unauthenticated_client, occupancy_data
-):
-    broadcast = client.post(
-        "/api/emergencies",
-        json={
-            "message_text": "Evacuate now",
-            "target_room_ids": [occupancy_data["room_id"]],
-            "confirmed": True,
-        },
-    )
-    assert broadcast.status_code == 201
-    url = (
-        f"/api/gateway/devices/{occupancy_data['device_id']}"
-        f"/emergency-broadcasts/{broadcast.json['broadcast_id']}/result"
-    )
-    headers = {"X-Device-Key": occupancy_data["device_key"]}
-    for _ in range(2):
-        assert (
-            unauthenticated_client.post(
-                url,
-                headers=headers,
-                json={"status": "FAILED", "reason": "Radio timeout"},
-            ).status_code
-            == 200
-        )
-    with app.app_context():
-        assert db.session.query(Notification).count() == 2
-    assert {
-        item["notification_type"]
-        for item in client.get("/api/notifications").json["items"]
-    } == {"EMERGENCY_BROADCAST", "GATEWAY_COMMAND_FAILED"}

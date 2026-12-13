@@ -1,12 +1,10 @@
 from datetime import UTC, datetime, timedelta
 
-from flask_jwt_extended import create_access_token
 from sqlalchemy.exc import SQLAlchemyError
 
 from database.extensions import db, socketio
 from database.models.notification import Notification
 from database.models.room_device import RoomDevice
-from database.models.user_session import UserSession
 from realtime.event_names import (
     ASSISTANCE_CREATED,
     DEVICE_STATUS_CHANGED,
@@ -14,7 +12,6 @@ from realtime.event_names import (
     OCCUPANCY_CHANGED,
 )
 from services.device.monitoring import reconcile_offline_devices
-from services.emergency_notification.broadcast import create_broadcast, record_failure
 
 
 def _admin_socket(app, client):
@@ -132,28 +129,6 @@ def test_device_connectivity_notifications_publish_for_actual_transitions(
     assert DEVICE_STATUS_CHANGED in [item["name"] for item in received]
     notification_event = next(item for item in received if item["name"] == NOTIFICATION_CREATED)
     _assert_notification_payload(app, notification_event, "DEVICE_OFFLINE")
-    socket_client.disconnect()
-
-
-def test_emergency_notifications_publish_after_their_commits(app, client, occupancy_data):
-    socket_client = _admin_socket(app, client)
-    with app.app_context():
-        broadcast = create_broadcast(
-            message_text="Evacuate",
-            target_room_ids=[occupancy_data["room_id"]],
-            created_by=app.config["TEST_ADMIN_ID"],
-        )
-        created_event = _notification_events(socket_client)[0]
-        _assert_notification_payload(app, created_event, "EMERGENCY_BROADCAST")
-        target = record_failure(
-            broadcast_id=broadcast.broadcast_id,
-            room_id=occupancy_data["room_id"],
-            reason="Radio unavailable",
-        )
-        assert target.delivery_status == "FAILED"
-
-    failure_event = _notification_events(socket_client)[0]
-    _assert_notification_payload(app, failure_event, "GATEWAY_COMMAND_FAILED")
     socket_client.disconnect()
 
 

@@ -1,12 +1,12 @@
 """Device-first locking and all-target EM1 publication eligibility."""
 
-from sqlalchemy import and_, or_, select
+from flask import current_app
+from sqlalchemy import select
 
 from database.extensions import db
+from database.models.device_provisioning import DeviceProvisioningProfile
 from database.models.emergency_broadcast import (
-    EmergencyBroadcast,
     EmergencyBroadcastTarget,
-    EmergencyLegacyBlocker,
     EmergencyRadioKeyVersion,
 )
 from database.models.role import Role
@@ -46,18 +46,6 @@ def lock_selected_devices(room_ids: tuple[int, ...]):
     ).scalars().all()
 
 
-def legacy_exposures():
-    """Include LEGACY targets created between migration and blocker enforcement."""
-    return (select(EmergencyBroadcastTarget, EmergencyLegacyBlocker)
-            .join(EmergencyBroadcast, EmergencyBroadcast.broadcast_id ==
-                  EmergencyBroadcastTarget.broadcast_id)
-            .outerjoin(EmergencyLegacyBlocker, EmergencyLegacyBlocker.target_id ==
-                       EmergencyBroadcastTarget.target_id)
-            .where(EmergencyBroadcast.protocol_mode == "LEGACY",
-                   or_(EmergencyLegacyBlocker.state == "OPEN",
-                       EmergencyLegacyBlocker.blocker_id.is_(None))))
-
-
 def check_exposure(room_id, device_id, *, own_target=None):
     if device_id is not None:
         unresolved = select(EmergencyBroadcastTarget.target_id).where(
@@ -68,14 +56,6 @@ def check_exposure(room_id, device_id, *, own_target=None):
             unresolved = unresolved.where(EmergencyBroadcastTarget.target_id != own_target)
         if db.session.execute(unresolved).first():
             raise ConflictError("Selected Room Node has an unresolved emergency")
-    matches = []
-    for model, column in ((EmergencyLegacyBlocker, EmergencyLegacyBlocker.device_id),
-                          (EmergencyBroadcastTarget, EmergencyBroadcastTarget.recipient_device_id)):
-        matches.append(and_(column.is_(None), model.room_id == room_id))
-        if device_id is not None:
-            matches.append(column == device_id)
-    if db.session.execute(legacy_exposures().where(or_(*matches))).first():
-        raise ConflictError("Selected room or device has unresolved legacy exposure")
 
 
 def validate_locked_devices(
@@ -95,6 +75,10 @@ def validate_locked_devices(
         raise InvalidReferenceError("Every selected room must have a pinned Room Node")
 
     for device in devices:
+        profile = db.session.get(DeviceProvisioningProfile, device.device_id)
+        if (profile is not None and profile.device_kind == "PHYSICAL" and
+                current_app.config.get("EM1_PHYSICAL_TEST_TRANSMIT_ENABLED") is not True):
+            raise ConfigurationError("Physical EM1 test transmission is disabled")
         if device.registration_status != "REGISTERED":
             raise InvalidReferenceError("Selected Room Node is not registered")
         if device.radio_address is None or device.radio_key_id is None:

@@ -1,6 +1,8 @@
 # Proposed cleanup of development LEGACY emergency test data
 
-**Status: proposal only. No cleanup has been applied.** Inventory was read from
+**Status: completed on the local development database after a restore-verified
+backup.** This document records the approved deletion inventory; do not run it
+again. Inventory was read from
 local `dbrooms` at revision `d2a7c1e9f405` on 2026-12-13.
 
 The five LEGACY broadcasts are IDs **1–5**. Their 15 targets, all still

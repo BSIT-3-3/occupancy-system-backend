@@ -27,9 +27,7 @@ from database.models.role import Role
 from database.models.user import User
 from services.emergency_command.administration import recover_stop, terminate
 from services.emergency_command.operations import schedule
-from services.emergency_command.publication import publish_em1
 from services.emergency_gateway.timeouts import reconcile_due_device
-from services.emergency_notification.broadcast import create_broadcast
 from services.emergency_protocol.constants import AckResult, Opcode
 from services.emergency_protocol.frames import Frame, encode_authenticated_frame
 from services.errors import ConflictError
@@ -49,7 +47,7 @@ def app(migrated_postgres_app):
     yield app
 
 
-@pytest.mark.parametrize("race", ["ack_timeout", "intent_authorize", "intent_physical", "recovery", "hold_authorize", "protocols", "duplicate_hold"])
+@pytest.mark.parametrize("race", ["ack_timeout", "intent_authorize", "intent_local_report", "recovery", "hold_authorize", "duplicate_hold"])
 def test_postgres_termination_races(setup_em1, race):
     app, client, clock, provider, ids = setup_em1
     enrich(app, ids)
@@ -58,15 +56,7 @@ def test_postgres_termination_races(setup_em1, race):
     def hold():
         return schedule(ids["broadcast_id"], action="HOLD", expected_version=1,
                         actor_id=actor, reason="Pause", idempotency_key="hold")
-    if race == "protocols":
-        room_id = ids["room_ids"][1]
-        def left():
-            return create_broadcast(message_text="Legacy", target_room_ids=[room_id],
-                                    created_by=actor).broadcast_id
-        def right():
-            return publish_em1(message_text="EM1", target_room_ids=[room_id],
-                actor_id=actor, idempotency_key="concurrent", key_provider=provider).broadcast_id
-    elif race == "duplicate_hold":
+    if race == "duplicate_hold":
         left = right = hold
     elif race == "recovery":
         command_id = rejected_stop(setup_em1)
@@ -122,10 +112,7 @@ def test_postgres_termination_races(setup_em1, race):
     with app.app_context():
         command = db.session.get(EmergencyCommand, command_id)
         target = db.session.get(EmergencyBroadcastTarget, ids["target_id"])
-        if race == "protocols":
-            assert results.count("CONFLICT") == 1
-            assert db.session.query(EmergencyBroadcastTarget).filter_by(room_id=room_id).count() == 1
-        elif race == "duplicate_hold":
+        if race == "duplicate_hold":
             assert results[0] == results[1]
             assert results[0]["version"] == 2
             assert target.broadcast.schedule_state == "HELD"
@@ -145,13 +132,11 @@ def test_postgres_termination_races(setup_em1, race):
                 target_id=target.target_id, kind="STOP").count()
             assert (stops, target.reservation_state) == (
                 (1, "UNRESOLVED") if results[1] == 200 else (0, "RELEASED"))
-        elif race == "intent_physical":
-            assert results[1] == 200
-            if target.reservation_state == "RELEASED":
-                assert target.termination_evidence == "PHYSICAL_REPORT"
-            else:
-                assert db.session.query(EmergencyCommand).filter_by(
-                    target_id=target.target_id, kind="STOP").count() == 1
+        elif race == "intent_local_report":
+            assert results[1] == 410
+            assert target.reservation_state == "UNRESOLVED"
+            assert db.session.query(EmergencyCommand).filter_by(
+                target_id=target.target_id, kind="STOP").count() == 1
         else:
             assert results.count("CONFLICT") == 1
             assert command.transmission_state == "RETRY_READY"

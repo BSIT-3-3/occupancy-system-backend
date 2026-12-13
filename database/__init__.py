@@ -53,6 +53,12 @@ def create_app(config_override=None):
     app.config["DEVICE_PROVISIONING_SECRET_DIR"] = os.getenv(
         "DEVICE_PROVISIONING_SECRET_DIR", ""
     )
+    app.config["EM1_PHYSICAL_TEST_PREP_ENABLED"] = (
+        os.getenv("EM1_PHYSICAL_TEST_PREP_ENABLED", "0") == "1"
+    )
+    app.config["EM1_PHYSICAL_TEST_TRANSMIT_ENABLED"] = (
+        os.getenv("EM1_PHYSICAL_TEST_TRANSMIT_ENABLED", "0") == "1"
+    )
     app.config["JWT_ACCESS_TOKEN_EXPIRES"] = timedelta(minutes=15)
     app.config["JWT_REFRESH_TOKEN_EXPIRES"] = timedelta(days=7)
     app.config["AUTH_SESSION_MAX_AGE"] = timedelta(days=30)

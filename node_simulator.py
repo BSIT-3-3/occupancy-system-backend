@@ -390,10 +390,7 @@ if __name__ == "__main__":
     else:
         from simulation.development import enabled
         if enabled():
-            if os.getenv("EM1_DEV_DYNAMIC_ENABLED") == "1":
-                from simulation.dynamic_runtime import run
-            else:
-                from simulation.dev_runtime import run
+            from simulation.dynamic_runtime import run
             run(NodeSimulator, _configured_interval())
         else:
             main()

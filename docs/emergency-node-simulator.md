@@ -1,5 +1,9 @@
 # EM-FIX-05.2.2 bidirectional node simulator
 
+**Current policy supersedes historical button termination below:** `button N`
+toggles assistance only. Desktop Resolve or Cancel initiates STOP, and the node
+automatically ACKs authenticated ALERT and STOP commands.
+
 The existing `NodeSimulator` status workers, occupancy/PIR status updates,
 assistance, heartbeat processing and original terminal menu remain available.
 The explicit EM1 mode composes those workers with five persistent simulated

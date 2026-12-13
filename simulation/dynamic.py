@@ -88,6 +88,18 @@ class DynamicDeviceSet:
             DeviceEnrollment.stage == "ACTIVE").limit(1)).first() is not None
 
 
+class DynamicPhysicalDeviceSet:
+    """Only activated physical enrollments can use controlled EM1 gateway APIs."""
+
+    def __contains__(self, device_id):
+        if current_app.config.get("EM1_PHYSICAL_TEST_TRANSMIT_ENABLED") is not True:
+            return False
+        return db.session.execute(select(DeviceEnrollment.enrollment_id).where(
+            DeviceEnrollment.device_id == device_id,
+            DeviceEnrollment.device_kind == "PHYSICAL",
+            DeviceEnrollment.stage == "ACTIVE").limit(1)).first() is not None
+
+
 def _agent_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
@@ -199,7 +211,7 @@ def configure_dynamic_app(app, identity):
     with app.app_context():
         revision = db.session.scalar(text("SELECT version_num FROM alembic_version"))
         db.session.rollback()
-    if revision != "d2a7c1e9f405":
+    if revision != "f4e8c2a19b67":
         raise ValueError("Dynamic simulator requires the approved provisioning migration")
     path = app.config.get("DEVICE_PROVISIONING_SECRET_DIR")
     if not isinstance(path, str) or not path.strip():
@@ -211,6 +223,7 @@ def configure_dynamic_app(app, identity):
                       EM1_DEV_SECRET_STORE=store,
                       EM1_CLAIM_DERIVATION_KEY=bytes.fromhex(agent["claim_secret"]),
                       EM1_RADIO_KEY_PROVIDER=EnrollmentRadioKeyProvider(store),
-                      EM1_DEV_PROVISIONED_DEVICE_IDS=DynamicDeviceSet())
+                      EM1_DEV_PROVISIONED_DEVICE_IDS=DynamicDeviceSet(),
+                      EM1_DEV_PHYSICAL_DEVICE_IDS=DynamicPhysicalDeviceSet())
     app.register_blueprint(dynamic_simulator_bp)
     return hashlib.sha256(bytes.fromhex(agent["agent_secret"])).hexdigest()

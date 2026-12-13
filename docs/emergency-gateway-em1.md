@@ -1,5 +1,12 @@
 # EM-FIX-05.1.4 simulator gateway contract
 
+Current policy update: `POST /emergency-node-events` returns HTTP 410 after
+device authentication. The Room Node button is assistance-only; the Bridge
+drops obsolete LOCAL_TERMINATED reports. Resolve and Cancel require an
+administrator action, and a permitted alert still requires verified STOP ACK
+before the reservation is released. The historical contract below describes
+the earlier prototype and is not an enabled termination path.
+
 These device-scoped routes are registered but return 404 unless both Flask
 `TESTING` and `EM1_SIMULATION_API_ENABLED` are true. They do not publish EM1,
 connect to the Gateway Bridge, or transmit radio frames. Every enabled route

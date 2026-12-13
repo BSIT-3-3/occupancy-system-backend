@@ -1,4 +1,4 @@
-"""Duplex line transport for the Bridge; EM1 use requires an injected simulator."""
+"""Duplex line transport for the Bridge; physical EM1 requires explicit gates."""
 
 from typing import Protocol
 
@@ -14,7 +14,7 @@ class DuplexTransport(Protocol):
 
 
 class SerialDuplexTransport:
-    """Physical serial adapter, currently used only for legacy RX|STATUS."""
+    """Serial adapter; EM1 Bridge rejects it unless test authorization is explicit."""
 
     def __init__(self, *, port: str, baudrate: int, timeout: float = 1):
         self._serial = serial.Serial(port=port, baudrate=baudrate, timeout=timeout)

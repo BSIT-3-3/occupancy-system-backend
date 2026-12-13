@@ -46,7 +46,7 @@ def publish_simulated_broadcast():
       401: {description: Authentication required}
       403: {description: Active administrator required}
       404: {description: Simulator route unavailable outside the isolated harness}
-      409: {description: Reservation, legacy exposure, idempotency or correction conflict}
+      409: {description: Reservation, idempotency or correction conflict}
       413: {description: Request body exceeds 1024 bytes}
     """
     if not simulation_enabled(publication=True):

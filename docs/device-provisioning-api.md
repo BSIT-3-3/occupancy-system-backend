@@ -1,5 +1,8 @@
 # DEV-PROV-03.1 — Device Management provisioning API
 
+> Historical phase report. For the current EM1-only workflow, see
+> [development-daily-workflow.md](development-daily-workflow.md).
+
 This phase exposes the DEV-PROV-02 service through the existing Device
 Management blueprint. It does not apply migration `d2a7c1e9f405` to `dbrooms`,
 provision a development device, enable physical onboarding, or connect dynamic

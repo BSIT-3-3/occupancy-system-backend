@@ -16,7 +16,6 @@ from database.extensions import limiter
 from services.emergency_gateway.acknowledgments import process_command_ack
 from services.emergency_gateway.authorization import authorize_send
 from services.emergency_gateway.claims import available_commands, claim_command
-from services.emergency_gateway.physical import process_local_termination
 from services.emergency_gateway.transmissions import record_transmission
 from services.errors import ServiceError
 from services.security.rate_limits import DEVICE, device_key_func
@@ -32,7 +31,9 @@ def simulation_only(view):
             return error_response("Not found", 404)
         if (current_app.config.get("EM1_DEV_SIMULATION_ACTIVE") is True
                 and kwargs.get("device_id") not in current_app.config.get(
-                    "EM1_DEV_PROVISIONED_DEVICE_IDS", frozenset())):
+                    "EM1_DEV_PROVISIONED_DEVICE_IDS", frozenset())
+                and kwargs.get("device_id") not in current_app.config.get(
+                    "EM1_DEV_PHYSICAL_DEVICE_IDS", frozenset())):
             return error_response("Not found", 404)
         if request.content_length is not None and request.content_length > 1024:
             return error_response("EM1 request body exceeds 1024 bytes", 413)
@@ -142,12 +143,6 @@ def acknowledgment(device_id):
 @simulation_only
 @device_required
 def node_event(device_id):
-    data, error = _body(("frame_b64",))
-    if error:
-        return error
-    result = _run("em1.node_event", lambda: process_local_termination(
-        device_id, data["frame_b64"]
-    ))
-    if result[1] == 200 and result[0].json.get("conflict"):
-        return result[0], 409
-    return result
+    # Retain the route only to reject older firmware explicitly. A local
+    # button report cannot resolve an emergency under desktop-only policy.
+    return error_response("Local emergency termination is disabled", 410)

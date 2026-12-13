@@ -15,8 +15,7 @@ from api.gateway.em1_bridge import BridgeDevice, EmergencyBridge, GatewayHttpCli
 from database import create_app
 from services.device.provisioning_secrets import DirectoryEnrollmentSecrets
 from services.device.provisioning_verification import proof_for_testing
-from simulation.dev_runtime import _base_url
-from simulation.development import _database_identity
+from simulation.development import _base_url, _database_identity
 from simulation.dynamic import load_agent
 from simulation.emergency import SimulatedGateway, SimulatedNode
 
@@ -330,12 +329,14 @@ def run(status_class, interval_seconds):
                             field = "occupancy" if action in ("occupied", "available") else "assistance"
                             value = {"occupied": "OCCUPIED", "available": "AVAILABLE",
                                      "help": "REQUESTED", "clear": "NONE"}[action]
+                            if field == "assistance":
+                                node.assistance = value
                             runtime.upstream.update_node(room, field, value)
                         elif action in ("online", "offline"):
                             node.online = action == "online"
                             (runtime.upstream.resume_node if node.online else runtime.upstream.pause_node)(room)
                         elif action == "button":
-                            node.press_button()
+                            runtime.upstream.update_node(room, "assistance", node.press_button())
                         elif action == "reject-stop":
                             node.reject_next_stop()
                         elif action == "restart":

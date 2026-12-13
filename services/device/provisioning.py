@@ -40,6 +40,14 @@ def _now():
     return datetime.now(UTC)
 
 
+def _timestamp(value):
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
 def _audit(enrollment, event, *, actor_id=None, **details):
     log = add_log(category="AUDIT", event_type=event,
                   source_key=f"device_enrollment:{enrollment.enrollment_id}:{event}",
@@ -56,11 +64,11 @@ def _snapshot(enrollment):
             "action": enrollment.action, "device_kind": enrollment.device_kind,
             "stage": enrollment.stage, "radio_address": enrollment.radio_address,
             "radio_key_id": enrollment.radio_key_id, "http_version": enrollment.http_version,
-            "configuration_issued_at": enrollment.configuration_issued_at,
-            "http_verified_at": enrollment.http_verified_at,
-            "radio_verified_at": enrollment.radio_verified_at,
-            "verified_at": enrollment.verified_at,
-            "activated_at": enrollment.activated_at}
+            "configuration_issued_at": _timestamp(enrollment.configuration_issued_at),
+            "http_verified_at": _timestamp(enrollment.http_verified_at),
+            "radio_verified_at": _timestamp(enrollment.radio_verified_at),
+            "verified_at": _timestamp(enrollment.verified_at),
+            "activated_at": _timestamp(enrollment.activated_at)}
 
 
 def read_provisioning_status(device_id, *, actor_id, secret_store=None):
@@ -92,7 +100,10 @@ def read_provisioning_status(device_id, *, actor_id, secret_store=None):
     if enrollment is None or enrollment.stage != "ACTIVE":
         missing.append("ACTIVE_ENROLLMENT")
     if profile is not None and profile.device_kind == "PHYSICAL":
-        missing.append("PHYSICAL_ONBOARDING_DISABLED")
+        if current_app.config.get("EM1_PHYSICAL_TEST_PREP_ENABLED") is not True:
+            missing.append("PHYSICAL_ONBOARDING_DISABLED")
+        elif current_app.config.get("EM1_PHYSICAL_TEST_TRANSMIT_ENABLED") is not True:
+            missing.append("PHYSICAL_TEST_TRANSMIT_DISABLED")
     if current_app.config.get("DEVICE_DYNAMIC_CREDENTIALS_ENABLED") is not True:
         missing.append("DYNAMIC_HTTP_AUTH_DISABLED")
     if enrollment is not None and enrollment.stage in (
@@ -118,7 +129,9 @@ def read_provisioning_status(device_id, *, actor_id, secret_store=None):
         conflicts.append(str(error))
     stage = enrollment.stage if enrollment else None
     actions = []
-    if (profile is None or profile.device_kind == "SIMULATED") and (
+    if (profile is None or profile.device_kind == "SIMULATED"
+            or profile.device_kind == "PHYSICAL" and
+            current_app.config.get("EM1_PHYSICAL_TEST_PREP_ENABLED") is True) and (
             stage in (None, "CANCELLED", "FAILED") and credential is None and
             (device.radio_address is None or stage in ("CANCELLED", "FAILED"))):
         actions.append("ENROLL")
@@ -134,7 +147,8 @@ def read_provisioning_status(device_id, *, actor_id, secret_store=None):
         actions.append("CANCEL")
     if credential is not None and stage not in OPEN_STAGES:
         actions.extend(("ROTATE", "REVOKE"))
-    if conflicts:
+    if (profile is not None and profile.device_kind == "PHYSICAL" and
+            current_app.config.get("EM1_PHYSICAL_TEST_PREP_ENABLED") is not True) or conflicts:
         actions = []
     elif "SECRET_BUNDLE_UNAVAILABLE" in missing:
         actions = [action for action in actions if action in ("CANCEL", "REVOKE")]
@@ -143,6 +157,8 @@ def read_provisioning_status(device_id, *, actor_id, secret_store=None):
                       "room_name": device.room.room_name} if device.room else None),
             "registration_status": device.registration_status,
             "device_kind": profile.device_kind if profile else None,
+            "physical_onboarding_enabled": (
+                current_app.config.get("EM1_PHYSICAL_TEST_PREP_ENABLED") is True),
             "radio_address": device.radio_address,
             "radio_key_id": device.radio_key_id,
             "active_http_version": credential.version if credential else None,
@@ -167,6 +183,9 @@ def start_enrollment(device_id, *, actor_id, idempotency_key, device_kind,
             or not idempotency_key.strip() or device_kind not in ("SIMULATED", "PHYSICAL")
             or action not in ("ENROLL", "ROTATE")):
         raise InvalidReferenceError("Invalid enrollment request")
+    if (device_kind == "PHYSICAL" and
+            current_app.config.get("EM1_PHYSICAL_TEST_PREP_ENABLED") is not True):
+        raise ConfigurationError("Physical onboarding is disabled")
     fingerprint = hashlib.sha256(json.dumps(
         {"device_id": device_id, "device_kind": device_kind, "action": action},
         sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -186,6 +205,19 @@ def start_enrollment(device_id, *, actor_id, idempotency_key, device_kind,
         if device.room is None or not device.room.is_active \
                 or device.registration_status not in ("PENDING", "REGISTERED"):
             raise ConflictError("Device must be assigned to an active room")
+        # The Nano EEPROM and existing ASCII STATUS uplink have fixed
+        # identity fields. Fail before creating a durable enrollment.
+        if device_kind == "PHYSICAL" and (
+                not isinstance(device.device_id, str)
+                or not 1 <= len(device.device_id) <= 20
+                or not device.device_id.isascii() or not device.device_id.isprintable()
+                or "|" in device.device_id
+                or not isinstance(device.room.room_number, str)
+                or not 1 <= len(device.room.room_number) <= 11
+                or not device.room.room_number.isascii()
+                or not device.room.room_number.isprintable()
+                or "|" in device.room.room_number):
+            raise ConflictError("Physical Nano identity exceeds the supported ASCII format")
         profile = db.session.get(DeviceProvisioningProfile, device_id)
         if profile is not None and profile.device_kind != device_kind:
             raise ConflictError("Device kind cannot change during enrollment")
@@ -213,13 +245,12 @@ def start_enrollment(device_id, *, actor_id, idempotency_key, device_kind,
             raise ConflictError("Rotation requires active provisioned credentials")
         if db.session.get_bind().dialect.name == "postgresql":
             db.session.execute(text("SELECT pg_advisory_xact_lock(4261701)"))
-        if action == "ENROLL" and device_kind == "SIMULATED":
+        if action == "ENROLL":
             allocated = db.session.scalar(select(func.count(func.distinct(
                 DeviceEnrollment.device_id))).where(
-                    DeviceEnrollment.device_kind == "SIMULATED",
                     DeviceEnrollment.stage.in_((*OPEN_STAGES, "ACTIVE")))) or 0
             if allocated >= 5:
-                raise ConflictError("Five simulated Room Nodes are already enrolled")
+                raise ConflictError("Five Room Nodes are already enrolled")
         if action == "ROTATE" or device.radio_address is not None:
             address = device.radio_address
         else:
@@ -365,7 +396,8 @@ def activate_enrollment(enrollment_id, *, actor_id, secret_store):
             result = _snapshot(row)
             db.session.rollback()
             return result
-        if row.device_kind != "SIMULATED":
+        if (row.device_kind == "PHYSICAL" and
+                current_app.config.get("EM1_PHYSICAL_TEST_PREP_ENABLED") is not True):
             raise ConfigurationError("Physical node activation is disabled")
         if row.stage != "VERIFIED" or secret_store.get(row.secret_ref) is None:
             raise ConflictError("Verified enrollment and external keys are required")

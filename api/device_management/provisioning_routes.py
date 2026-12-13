@@ -17,7 +17,8 @@ from api.responses import (
     unexpected_error_response,
 )
 from api.security import admin_required
-from database.extensions import limiter
+from database.extensions import db, limiter
+from database.models.device_provisioning import DeviceProvisioningProfile
 from services.device import provisioning as service
 from services.device import provisioning_verification as verification
 from services.device.provisioning_secrets import DirectoryEnrollmentSecrets
@@ -135,7 +136,7 @@ def start_device_enrollment(device_id):
           type: object
           required: [device_kind]
           properties:
-            device_kind: {type: string, enum: [SIMULATED]}
+            device_kind: {type: string, enum: [SIMULATED, PHYSICAL]}
     responses:
       200: {description: Non-secret enrollment snapshot; replay returns the same operation}
       409: {description: Lifecycle, exposure, or idempotency conflict}
@@ -143,14 +144,17 @@ def start_device_enrollment(device_id):
     data, error = _body(("device_kind",), ("device_kind",))
     if error:
         return error
-    if data["device_kind"] != "SIMULATED":
+    if data["device_kind"] not in ("SIMULATED", "PHYSICAL"):
+        return error_response("Invalid device kind", 400)
+    if (data["device_kind"] == "PHYSICAL" and
+            current_app.config.get("EM1_PHYSICAL_TEST_PREP_ENABLED") is not True):
         return error_response("Physical provisioning is disabled", 409)
     key, error = _idempotency()
     if error:
         return error
     return _invoke_with_store("device.provisioning.enroll", service.start_enrollment,
                    device_id, actor_id=_admin_id(), idempotency_key=key,
-                   device_kind="SIMULATED")
+                   device_kind=data["device_kind"])
 
 
 @device_management_bp.post("/devices/<device_id>/credentials/rotate")
@@ -176,9 +180,11 @@ def rotate_device_credentials(device_id):
     key, error = _idempotency()
     if error:
         return error
+    profile = db.session.get(DeviceProvisioningProfile, device_id)
+    kind = profile.device_kind if profile else "SIMULATED"
     return _invoke_with_store("device.provisioning.rotate", service.start_enrollment,
                    device_id, actor_id=_admin_id(), idempotency_key=key,
-                   device_kind="SIMULATED", action="ROTATE")
+                   device_kind=kind, action="ROTATE")
 
 
 @device_management_bp.post("/devices/<device_id>/enrollments/<int:enrollment_id>/resume")

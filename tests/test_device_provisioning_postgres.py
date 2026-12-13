@@ -16,11 +16,9 @@ from api import register_blueprints
 from database import create_app
 from database.extensions import db
 from database.models.assistance_request import AssistanceRequest
-from database.models.device_provisioning import DeviceEnrollment
-from database.models.emergency_broadcast import (
-    EmergencyBroadcast,
-    EmergencyBroadcastTarget,
-    EmergencyLegacyBlocker,
+from database.models.device_provisioning import (
+    DeviceEnrollment,
+    DeviceProvisioningProfile,
 )
 from database.models.occupancy_event import OccupancyEvent
 from database.models.role import Role
@@ -35,6 +33,83 @@ from services.device.provisioning_secrets import (
 )
 from services.device.provisioning_verification import proof_for_testing
 from services.errors import ConflictError
+
+
+@pytest.mark.skipif(os.getenv("DEV_PROV_TEST_POSTGRES") != "1",
+                    reason="Explicit disposable PostgreSQL verification required")
+def test_device_management_registration_creates_profile_and_preserves_uniqueness(tmp_path):
+    """The desktop Add payload must register a PENDING device and its profile."""
+    from datetime import UTC, datetime, timedelta
+
+    source = create_app().config["SQLALCHEMY_DATABASE_URI"]
+    if source.host not in ("localhost", "127.0.0.1"):
+        pytest.skip("Disposable PostgreSQL requires a local source instance")
+    name = "dev_prov_test_" + uuid4().hex
+    maintenance = create_engine(source.set(database="postgres"),
+                                isolation_level="AUTOCOMMIT")
+    with maintenance.connect() as connection:
+        connection.execute(text(f'CREATE DATABASE "{name}"'))
+    app = None
+    try:
+        app = create_app({"TESTING": True,
+                          "SQLALCHEMY_DATABASE_URI": source.set(database=name),
+                          "JWT_SECRET_KEY": "disposable-provisioning-secret-at-least-32-characters",
+                          "DEVICE_API_KEY_HASHES": {}, "RATELIMIT_ENABLED": False,
+                          "DEVICE_PROVISIONING_API_ENABLED": True,
+                          "DEVICE_DYNAMIC_CREDENTIALS_ENABLED": True,
+                          "DEVICE_PROVISIONING_SECRET_DIR": str(tmp_path / "private")})
+        register_blueprints(app)
+        with app.app_context():
+            upgrade(directory="migrations", revision="head")
+            role = db.session.scalar(select(Role).where(Role.role_name == "ADMIN"))
+            admin = User(username="registration-admin", password="test-only",
+                         role_id=role.role_id, status="ACTIVE")
+            room = Room(room_number="REG-1", room_name="Available room",
+                        occupancy_status="AVAILABLE", is_active=True)
+            other_room = Room(room_number="REG-2", room_name="Another room",
+                              occupancy_status="AVAILABLE", is_active=True)
+            db.session.add_all([admin, room, other_room])
+            db.session.flush()
+            session = UserSession(user_id=admin.user_id,
+                                  expires_at=datetime.now(UTC) + timedelta(days=1))
+            db.session.add(session)
+            db.session.flush()
+            token = create_access_token(identity=str(admin.user_id),
+                                        additional_claims={"sid": session.session_id})
+            room_id, other_room_id = room.room_id, other_room.room_id
+            db.session.commit()
+        client = app.test_client()
+        client.environ_base["HTTP_AUTHORIZATION"] = f"Bearer {token}"
+        payload = {"device_id": "REG-PG-1", "device_code": "REG-CODE-1",
+                   "device_name": "Simulated node", "room_id": room_id,
+                   "device_kind": "SIMULATED"}
+        created = client.post("/devices", json=payload)
+        assert created.status_code == 201, created.json
+        assert created.json["registration_status"] == "PENDING"
+        with app.app_context():
+            assert db.session.get(DeviceProvisioningProfile, "REG-PG-1").device_kind == "SIMULATED"
+            assert db.session.get(RoomDevice, "REG-PG-1").room_id == room_id
+            db.session.remove()
+        status = client.get("/devices/REG-PG-1/provisioning")
+        assert status.status_code == 200, status.json
+        assert "ENROLL" in status.json["available_actions"]
+        assert not status.json["conflict_reasons"]
+        assert client.post("/devices", json={**payload, "room_id": other_room_id}).status_code == 409
+        assert client.post("/devices", json={**payload, "device_id": "REG-PG-2",
+                                             "room_id": other_room_id}).status_code == 409
+        assert client.post("/devices", json={**payload, "device_id": "REG-PG-2",
+                                             "device_code": "REG-CODE-2"}).status_code == 409
+        with app.app_context():
+            assert db.session.scalar(select(db.func.count()).select_from(RoomDevice)) == 1
+            assert db.session.scalar(select(db.func.count()).select_from(DeviceProvisioningProfile)) == 1
+    finally:
+        if app is not None:
+            with app.app_context():
+                db.session.remove()
+                db.engine.dispose()
+        with maintenance.connect() as connection:
+            connection.execute(text(f'DROP DATABASE "{name}" WITH (FORCE)'))
+        maintenance.dispose()
 
 
 @pytest.mark.skipif(os.getenv("DEV_PROV_TEST_POSTGRES") != "1",
@@ -79,24 +154,16 @@ def test_migration_preserves_history_and_serializes_allocation(tmp_path):
                                           occupancy_status="AVAILABLE"))
             db.session.add(AssistanceRequest(room_id=rooms[2].room_id,
                                              device_id="PROV-P3", status="PENDING"))
-            legacy = EmergencyBroadcast(message_text="Historical test", created_by=admin.user_id)
-            db.session.add(legacy)
-            db.session.flush()
-            target = EmergencyBroadcastTarget(broadcast_id=legacy.broadcast_id,
-                                              room_id=rooms[2].room_id)
-            db.session.add(target)
-            db.session.flush()
-            db.session.add(EmergencyLegacyBlocker(target_id=target.target_id,
-                                                  room_id=rooms[2].room_id))
             db.session.commit()
             actor = admin.user_id
             original = {table: db.session.scalar(text(f"SELECT count(*) FROM {table}"))
                         for table in ("room", "room_device", "users", "occupancy_event",
                                       "assistance_request", "emergency_broadcast",
-                                      "emergency_broadcast_target", "emergency_legacy_blocker")}
-            upgrade(directory="migrations", revision="d2a7c1e9f405")
+                                      "emergency_broadcast_target")}
+            db.session.remove()  # release read locks before the new DDL migration
+            upgrade(directory="migrations", revision="head")
             assert db.session.scalar(text("SELECT version_num FROM alembic_version")) \
-                == "d2a7c1e9f405"
+                == "f4e8c2a19b67"
             for table, count in original.items():
                 assert db.session.scalar(text(f"SELECT count(*) FROM {table}")) == count
             with db.engine.connect() as connection:
@@ -122,8 +189,6 @@ def test_migration_preserves_history_and_serializes_allocation(tmp_path):
         assert results[0]["radio_address"] != results[1]["radio_address"]
         with app.app_context():
             assert db.session.scalar(select(db.func.count()).select_from(DeviceEnrollment)) == 2
-            assert db.session.scalar(text(
-                "SELECT count(*) FROM emergency_legacy_blocker WHERE state='OPEN'")) == 1
             room = Room(room_number="P4", room_name="Race room",
                         occupancy_status="AVAILABLE", is_active=True)
             db.session.add(room)
@@ -176,9 +241,6 @@ def test_migration_preserves_history_and_serializes_allocation(tmp_path):
         assert client.get("/devices/PROV-P1/provisioning").status_code == 403
         client.environ_base["HTTP_AUTHORIZATION"] = f"Bearer {token}"
         assert client.get("/devices/PROV-P1/provisioning").status_code == 200
-        assert client.post("/devices/PROV-P3/enrollments",
-                           json={"device_kind": "SIMULATED"},
-                           headers={"Idempotency-Key": "blocked-legacy"}).status_code == 409
         replay = client.post("/devices/PROV-P1/enrollments",
                              json={"device_kind": "SIMULATED"},
                              headers={"Idempotency-Key": "concurrent-PROV-P1"})

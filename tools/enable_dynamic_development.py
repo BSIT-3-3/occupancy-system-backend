@@ -34,7 +34,7 @@ def main():
 
     app = create_app()
     with app.app_context():
-        if db.session.scalar(text("SELECT version_num FROM alembic_version")) != "d2a7c1e9f405":
+        if db.session.scalar(text("SELECT version_num FROM alembic_version")) != "f4e8c2a19b67":
             raise SystemExit("The approved provisioning migration is required")
         db.session.rollback()
     missing = {key: value for key, value in SETTINGS.items() if key not in values}

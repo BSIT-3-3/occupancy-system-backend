@@ -1,5 +1,10 @@
 # EM-FIX-05.2.3: manual EM1 simulator test on Windows
 
+**Current policy supersedes the historical button scenario below:** `button N`
+toggles assistance only. Resolve or Cancel through the administrator desktop;
+the node automatically ACKs authenticated STOP. Local emergency termination
+reports are rejected.
+
 This procedure uses only dummy identities and a separate test database. The
 console starts the Flask backend and Gateway Bridge **inside the same process**;
 it opens no HTTP listener or serial port. Live publication and physical radio
@@ -48,15 +53,15 @@ set EM1_SIM_POSTGRES_ISOLATED=1
 ```
 
 On first launch the console applies the complete Alembic migration history
-through `e5f1a1b2c3d4` to this database. Later launches check/apply the same
+through the current EM1-only migration head to this database. Later launches apply the same
 revision without dropping data. It creates an isolated `sim-admin` account
 with disabled password login and an in-process administrator session. It
 starts five node status workers, the simulated duplex Gateway and the actual
 Bridge. There is no separate backend start or migration command. Wait for
 `Isolated EM1 simulator` and the `sim>` prompt. If startup fails, fix the
 PostgreSQL connection or use a fresh isolated database; do not switch to the
-normal DB. A plain `node_simulator.py` launch runs the older two-room menu,
-not this EM1 test.
+normal DB. A plain `node_simulator.py` launch uses the dynamic development
+simulator, not this isolated test.
 
 At `sim>`:
 
@@ -151,7 +156,7 @@ DROP DATABASE em1_sim_manual;
 
 Delete only the matching `.simulator\em1-manual` directory using File
 Explorer. Check both names before deleting. Do not drop the application's
-existing database or its legacy blocker records.
+existing development database.
 
 This host simulator validates the software protocol and lifecycle. Physical
 button behavior, radio timing, hardware alarm duration/failsafe, power-loss

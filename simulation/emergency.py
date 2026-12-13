@@ -172,20 +172,10 @@ class SimulatedNode:
             self.reject_stop_once = True
 
     def press_button(self):
+        """The Room Node button controls assistance only, even during an alert."""
         with self.lock:
-            original = self.state["active"]
-            if original is None:
-                return False
-            self.state["event_seq"] += 1
-            identity = self.state["epoch"].to_bytes(4, "big") + self.state["event_seq"].to_bytes(4, "big")
-            report = self._encode(Opcode.LOCAL_TERMINATED, original, self._nonce(), identity)
-            self.state["pending"][identity.hex()] = base64.b64encode(report).decode()
-            self.state["tombstones"].append(original)
-            self.state["active"], self.state["message"] = None, None
-            self._save()
-            self.after_persist()
-            self.next_report, self.backoff = 0, 1
-            return True
+            self.assistance = "NONE" if self.assistance == "REQUESTED" else "REQUESTED"
+            return self.assistance
 
     def reports_due(self):
         with self.lock:

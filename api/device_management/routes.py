@@ -251,7 +251,8 @@ def get_provisioning_capabilities():
     return success_response({"enabled": enabled,
                              "new_device_status": "PENDING" if enabled else "REGISTERED",
                              "simulated_capacity": 5,
-                             "physical_activation_enabled": False})
+                             "physical_activation_enabled": (
+                                 current_app.config.get("EM1_PHYSICAL_TEST_PREP_ENABLED") is True)})
 
 
 @device_management_bp.get("/devices/<device_id>")
@@ -349,8 +350,17 @@ def create_device():
     except ServiceError as error:
         return service_error_response(error)
     except IntegrityError as error:
+        # A concurrent unique-key race is a conflict. Other integrity failures
+        # (including a broken provisioning FK) are server errors, not duplicates.
+        original = error.orig
+        if (getattr(original, "pgcode", None) == "23505"
+                or getattr(original, "sqlite_errorname", None) in (
+                    "SQLITE_CONSTRAINT_UNIQUE", "SQLITE_CONSTRAINT_PRIMARYKEY")):
+            return database_error_response(
+                "device.create", error,
+                conflict_message="Device ID, code, or room already exists")
         return database_error_response(
-            "device.create", error, conflict_message="Device already exists"
+            "device.create", error
         )
     except SQLAlchemyError as error:
         return database_error_response("device.create", error)

@@ -17,7 +17,6 @@ from services.emergency_command.administration import (
     terminate,
 )
 from services.emergency_command.operations import schedule, send_eligibility
-from services.emergency_command.reconciliation import list_exposures, reconcile
 from services.errors import ServiceError
 
 em1_admin_bp = Blueprint("em1_admin", __name__, url_prefix="/api/admin/em1")
@@ -50,7 +49,7 @@ def _action(work, *fields):
 @em1_admin_bp.get("/broadcasts")
 @admin_required
 def list_em1_broadcasts():
-    """List bounded EM1 history, excluding legacy records and sensitive evidence.
+    """List bounded EM1 history without sensitive evidence.
     ---
     tags: [EM1 Administration]
     security: [{Bearer: []}]
@@ -329,53 +328,3 @@ def prepare_correction(broadcast_id):
     """
     return _action(lambda **kw: terminate(broadcast_id, intent="CANCEL", correction=True, **kw),
                    "expected_version")
-
-
-@em1_admin_bp.get("/legacy-blockers")
-@admin_required
-def legacy_blockers():
-    """List unresolved legacy exposures by original target.
-    ---
-    tags: [EM1 Administration]
-    security: [{Bearer: []}]
-    responses:
-      200: {description: Current projection}
-      400: {description: Invalid request}
-      401: {description: Authentication required}
-      403: {description: Active administrator required}
-      404: {description: Resource not found}
-      409: {description: Conflicting state or unverified evidence}
-    """
-    return _run(lambda: list_exposures(actor_id=int(get_jwt_identity())))
-
-
-@em1_admin_bp.post("/legacy-targets/<int:target_id>/reconcile")
-@admin_required
-def reconcile_legacy(target_id):
-    """Verify external evidence and clear one legacy exposure.
-    ---
-    tags: [EM1 Administration]
-    security: [{Bearer: []}]
-    parameters:
-      - {in: path, name: target_id, required: true, type: integer}
-      - {in: header, name: Idempotency-Key, required: true, type: string, maxLength: 100}
-      - in: body
-        name: body
-        required: true
-        schema:
-          type: object
-          required: [reason, evidence_kind, evidence_reference]
-          properties:
-            reason: {type: string, minLength: 1, maxLength: 500}
-            evidence_kind: {type: string, enum: [NEVER_SENT, STOP_ACK, LOCAL_REPORT]}
-            evidence_reference: {type: string, maxLength: 120}
-    responses:
-      200: {description: Persisted result snapshot}
-      400: {description: Invalid request}
-      401: {description: Authentication required}
-      403: {description: Active administrator required}
-      404: {description: Resource not found}
-      409: {description: Conflicting state or unverified evidence}
-    """
-    return _action(lambda **kw: reconcile(target_id, **kw), "evidence_kind", "evidence_reference")
-

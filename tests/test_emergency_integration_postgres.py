@@ -32,7 +32,6 @@ from services.emergency_command.publication import publish_em1
 from services.emergency_protocol.constants import AckResult, Opcode
 from services.emergency_protocol.frames import (
     Frame,
-    decode_authenticated_frame,
     encode_authenticated_frame,
 )
 from services.errors import ConflictError
@@ -106,8 +105,8 @@ def test_postgres_delivery_remote_stop_and_new_publication(setup_em1):
                               replacement_target_id).reservation_state == "UNRESOLVED"
 
 
-def test_postgres_physical_termination_receipt_and_duplicate(setup_em1):
-    app, client, _, provider, ids = setup_em1
+def test_postgres_local_termination_report_cannot_release_reservation(setup_em1):
+    app, client, _, _provider, ids = setup_em1
     permitted = authorize(client, ids["alert_id"], claim(client, ids["alert_id"]).json)
     assert permitted.status_code == 200
     assert client.post(path("EM-GW-1", "emergency-command-acks"),
@@ -116,27 +115,16 @@ def test_postgres_physical_termination_receipt_and_duplicate(setup_em1):
     frame = _physical_report(ids["alert_id"])
     report = client.post(path("EM-GW-1", "emergency-node-events"),
         json={"frame_b64": frame}, headers=headers())
-    assert report.status_code == 200
-    assert report.json["resolution_pending"] is False
-    receipt = decode_authenticated_frame(
-        base64.b64decode(report.json["report_receipt_frame_b64"]),
-        device_id="EM-GW-1", expected_radio_address=1, key_provider=provider)
-    assert receipt.opcode is Opcode.REPORT_RECEIPT
-    assert receipt.command_id == ids["alert_id"]
+    assert report.status_code == 410
     repeated = client.post(path("EM-GW-1", "emergency-node-events"),
         json={"frame_b64": frame}, headers=headers())
-    assert repeated.status_code == 200
-    assert repeated.json["duplicate"]
+    assert repeated.status_code == 410
     with app.app_context():
         target = db.session.get(EmergencyBroadcastTarget, ids["target_id"])
         assert (target.reservation_state, target.termination_evidence) == (
-            "RELEASED", "PHYSICAL_REPORT")
+            "UNRESOLVED", None)
         assert db.session.query(EmergencyAcknowledgment).filter_by(
-            target_id=ids["target_id"], method="PHYSICAL").count() == 1
-        next_broadcast = publish_em1(message_text="Follow-up", target_room_ids=[ids["room_ids"][0]],
-            actor_id=app.config["TEST_ADMIN_ID"], idempotency_key="after-physical",
-            key_provider=provider)
-        assert next_broadcast.targets[0].reservation_state == "UNRESOLVED"
+            target_id=ids["target_id"], method="PHYSICAL").count() == 0
 
 
 def test_postgres_first_late_alert_ack_cannot_reverse_stop_release(setup_em1):

@@ -5,11 +5,6 @@ from api.device_management.routes import device_management_bp
 from api.device_monitoring.routes import device_monitoring_bp
 from api.emergency_command.routes import em1_admin_bp
 from api.emergency_gateway.routes import em1_gateway_bp
-from api.emergency_notification.routes import (
-    emergency_broadcast_api_bp,
-    emergency_broadcast_bp,
-    emergency_broadcast_gateway_bp,
-)
 from api.gateway.routes import gateway_bp
 from api.general.routes import general_bp
 from api.logs.routes import logs_bp
@@ -37,9 +32,6 @@ def register_blueprints(app):
         occupancy_bp,
         assistance_bp,
         gateway_bp,
-        emergency_broadcast_bp,
-        emergency_broadcast_api_bp,
-        emergency_broadcast_gateway_bp,
         em1_gateway_bp,
         em1_admin_bp,
         roles_bp,

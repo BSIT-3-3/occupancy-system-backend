@@ -218,9 +218,9 @@ def test_bridge_alert_stop_reports_and_ack_flow(setup_em1):
     assert all(not thread.is_alive() for thread in threads)
 
 
-def test_bridge_physical_report_and_duplicate_receipt(setup_em1):
+def test_bridge_drops_obsolete_local_termination_report(setup_em1):
     app, _, clock, _, ids = setup_em1
-    runtime, transport, _ = _bridge(app, clock)
+    runtime, transport, api = _bridge(app, clock)
     runtime.start()
     try:
         _send_command(runtime, transport)
@@ -229,14 +229,11 @@ def test_bridge_physical_report_and_duplicate_receipt(setup_em1):
             payload=(1).to_bytes(4, "big") + (1).to_bytes(4, "big")))
         line = encode_frame_envelope("RX", physical)
         transport.inject(line)
-        receipt = transport.take()
-        assert decode_authenticated_frame(receipt.frame, device_id="EM-GW-1",
-            expected_radio_address=1, key_provider=RadioKeys()).opcode is Opcode.REPORT_RECEIPT
         transport.inject(line)
-        repeated = transport.take()
-        assert repeated.frame == receipt.frame
-        _wait_for(lambda: _database_state(app, EmergencyBroadcastTarget, ids["target_id"],
-                                          "reservation_state") == "RELEASED")
+        _wait_for(lambda: transport.incoming.empty())
+        assert not any(path.endswith("/emergency-node-events") for _, path in api.calls)
+        assert _database_state(app, EmergencyBroadcastTarget, ids["target_id"],
+                               "reservation_state") == "UNRESOLVED"
     finally:
         runtime.stop()
 
@@ -395,3 +392,7 @@ def test_bridge_rejects_overlapping_polls_and_physical_em1(setup_em1):
     with pytest.raises(ValueError, match="Physical EM1 transport is disabled"):
         EmergencyBridge(transport=physical_adapter, devices=[], api=None,
                         status_handler=lambda _message: None, em1_enabled=True)
+    permitted = EmergencyBridge(transport=physical_adapter, devices=[], api=None,
+                                status_handler=lambda _message: None, em1_enabled=True,
+                                physical_test_enabled=True)
+    assert permitted.em1_enabled is True

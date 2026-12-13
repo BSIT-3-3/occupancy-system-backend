@@ -2,7 +2,6 @@
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 from test_emergency_administration import enrich
-from test_emergency_broadcast_realtime import _admin_socket
 from test_emergency_gateway_em1 import (
     authorize,
     claim,
@@ -16,7 +15,6 @@ from test_emergency_gateway_em1 import setup_em1 as setup_em1  # noqa: PLC0414
 from database.extensions import db
 from database.models.emergency_broadcast import (
     EmergencyBroadcast,
-    EmergencyBroadcastTarget,
     EmergencyCommand,
 )
 from services.emergency_command.publication import publish_em1
@@ -26,64 +24,19 @@ from services.errors import ConflictError
 BASE = "/api/admin/em1"
 
 
+def _admin_socket(app, client):
+    from database.extensions import socketio
+
+    token = client.environ_base["HTTP_AUTHORIZATION"].removeprefix("Bearer ")
+    socket_client = socketio.test_client(app, auth={"access_token": token})
+    assert socket_client.is_connected()
+    return socket_client
+
+
 def control(client, ids, action, version, key="op"):
     return client.post(f"{BASE}/broadcasts/{ids['broadcast_id']}/{action}",
         json={"expected_version": version, "reason": "Check incident"},
         headers={"Idempotency-Key": key})
-
-
-def legacy(client, room):
-    return client.post("/api/emergencies", json={
-        "message_text": "Legacy", "target_room_ids": [room], "confirmed": True})
-
-
-def test_cross_protocol_protection_and_verified_reconciliation(setup_em1):
-    app, client, _, provider, ids = setup_em1
-    first, second = ids["room_ids"]
-    assert legacy(client, first).status_code == 409
-    assert legacy(client, second).status_code == 201
-    assert legacy(client, second).status_code == 409
-    with app.app_context(), pytest.raises(ConflictError):
-        publish_em1(message_text="Conflict", target_room_ids=[second],
-            actor_id=app.config["TEST_ADMIN_ID"], idempotency_key="blocked", key_provider=provider)
-    item = client.get(BASE + "/legacy-blockers").json["items"][0]
-    assert item["device_id"] == "EM-GW-2"
-    endpoint = f"{BASE}/legacy-targets/{item['target_id']}/reconcile"
-    body = {"reason": "Reviewed dispatch ledger", "evidence_kind": "NEVER_SENT",
-            "evidence_reference": "ledger-1"}
-    def clear(**extra):
-        return client.post(endpoint, json={**body, **extra}, headers={"Idempotency-Key":"clear"})
-    assert app.test_client().get(BASE + "/legacy-blockers").status_code == 401
-    assert clear(device_id="EM-GW-1").status_code == 400
-    assert clear(evidence_kind="MANUAL_ACK").status_code == 400
-    assert clear().status_code == 409
-    app.config["EM1_LEGACY_EVIDENCE_VERIFIER"] = lambda **kw: kw == {
-        "kind":"NEVER_SENT", "target_id":item["target_id"], "broadcast_id":item["broadcast_id"],
-        "device_id":"EM-GW-2", "room_id":second, "reference":"ledger-1"}
-    assert clear(evidence_reference="wrong").status_code == 409
-    cleared = clear()
-    assert cleared.status_code == 200
-    assert clear().json == cleared.json
-    assert clear(reason="Changed").status_code == 409
-    assert client.get(f"{BASE}/rooms/{second}/eligibility").json["eligible"]
-    assert not client.get(f"{BASE}/rooms/{first}/eligibility").json["eligible"]
-    assert not client.get(path("EM-GW-2","emergency-broadcasts/pending"),headers=headers(2)).json["items"]
-    with app.app_context():
-        assert db.session.get(EmergencyBroadcastTarget, item["target_id"]).delivery_status == "PENDING"
-        publish_em1(message_text="Eligible", target_room_ids=[second],
-            actor_id=app.config["TEST_ADMIN_ID"], idempotency_key="eligible", key_provider=provider)
-
-
-def test_untracked_unpinned_history_blocks_both_protocols(setup_em1, historical_legacy_target):
-    app, client, _, provider, ids = setup_em1
-    room = ids["room_ids"][1]
-    historical_legacy_target(room)
-    item = client.get(BASE + "/legacy-blockers").json["items"][0]
-    assert item["device_id"] is None and item["scope"] == "ROOM"
-    assert legacy(client, room).status_code == 409
-    with app.app_context(), pytest.raises(ConflictError):
-        publish_em1(message_text="Conflict", target_room_ids=[room],
-            actor_id=app.config["TEST_ADMIN_ID"], idempotency_key="blocked", key_provider=provider)
 
 
 def test_hold_fences_claim_version_replay_resume_and_deadline(setup_em1):

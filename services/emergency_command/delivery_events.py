@@ -63,7 +63,7 @@ def publish_delivery_event(event_data):
     """Publish committed emergency delivery state without affecting its owner."""
     try:
         return publish_admin_event(EMERGENCY_BROADCAST_UPDATED, event_data)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 -- event delivery is best effort after commit
         _logger.warning(
             "Emergency broadcast event publishing failed: error=%s",
             type(error).__name__,

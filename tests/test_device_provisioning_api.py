@@ -63,6 +63,32 @@ def _proof(client, app, device_id, enrollment_id, purpose):
     assert client.post(base + "/proofs", json=body).status_code == 409
 
 
+def test_physical_api_requires_prep_and_both_possession_proofs(app, client, tmp_path):
+    _device(app, "PHYS-API-1")
+    _enable(app, tmp_path)
+    path = "/devices/PHYS-API-1"
+    request = {"device_kind": "PHYSICAL"}
+    headers = {"Idempotency-Key": "physical-one"}
+    assert client.post(path + "/enrollments", json=request,
+                       headers=headers).status_code == 409
+    app.config["EM1_PHYSICAL_TEST_PREP_ENABLED"] = True
+    first = client.post(path + "/enrollments", json=request, headers=headers)
+    assert first.status_code == 200 and first.json["stage"] == "STAGED"
+    enrollment_id = first.json["enrollment_id"]
+    base = path + f"/enrollments/{enrollment_id}"
+    assert client.post(base + "/configuration",
+                       json={"reference": "usb-nano-test"}).status_code == 200
+    assert client.post(base + "/activate", json={}).status_code == 409
+    _proof(client, app, "PHYS-API-1", enrollment_id, "RADIO")
+    assert client.post(base + "/activate", json={}).status_code == 409
+    _proof(client, app, "PHYS-API-1", enrollment_id, "HTTP")
+    assert client.post(base + "/activate", json={}).status_code == 200
+    status = client.get(path + "/provisioning").json
+    assert status["device_kind"] == "PHYSICAL"
+    assert status["verification"] == {"http": True, "radio": True}
+    assert "PHYSICAL_TEST_TRANSMIT_DISABLED" in status["missing_requirements"]
+
+
 def test_api_gate_authorization_and_complete_enrollment(app, client, unauthenticated_client,
                                                          tmp_path):
     _device(app)
@@ -80,8 +106,10 @@ def test_api_gate_authorization_and_complete_enrollment(app, client, unauthentic
                         json={"registration_status": "REGISTERED"}).status_code == 409
     base = f"/devices/PROV-API-1/enrollments/{first['enrollment_id']}"
     assert client.post(base + "/activate", json={}).status_code == 409
-    assert client.post(base + "/configuration",
-                       json={"reference": "trusted-simulator-test"}).status_code == 200
+    issued = client.post(base + "/configuration",
+                         json={"reference": "trusted-simulator-test"})
+    assert issued.status_code == 200
+    assert datetime.fromisoformat(issued.json["configuration_issued_at"]).tzinfo is not None
     _proof(client, app, "PROV-API-1", first["enrollment_id"], "HTTP")
     _proof(client, app, "PROV-API-1", first["enrollment_id"], "RADIO")
     assert client.post(base + "/activate", json={}).status_code == 200
@@ -91,6 +119,9 @@ def test_api_gate_authorization_and_complete_enrollment(app, client, unauthentic
     assert status.json["enrollment_stage"] == "ACTIVE"
     assert status.json["verification"] == {"http": True, "radio": True}
     assert status.json["active_http_version"] == 1
+    for field in ("configuration_issued_at", "http_verified_at", "radio_verified_at",
+                  "verified_at", "activated_at"):
+        assert datetime.fromisoformat(status.json["enrollment"][field]).tzinfo is not None
     assert "http_key" not in str(status.json)
     with app.app_context():
         from database.models.device_provisioning import DeviceEnrollment

@@ -126,40 +126,12 @@ def test_authentication_and_account_changes_are_audited_without_secrets(
     assert login.json["access_token"] not in str(logs)
 
 
-def test_emergency_delivery_changes_and_system_errors_are_logged(
+def test_system_errors_are_logged(
     app, client, unauthenticated_client, occupancy_data
 ):
     @app.get("/test-system-error")
     def test_system_error():
         return {"error": "example"}, 500
-
-    sent = client.post(
-        "/api/emergencies",
-        json={
-            "message_text": "Evacuate",
-            "target_room_ids": [occupancy_data["room_id"]],
-            "confirmed": True,
-        },
-    )
-    assert sent.status_code == 201
-    broadcast_id = sent.json["broadcast_id"]
-    url = (
-        f"/api/gateway/devices/{occupancy_data['device_id']}"
-        f"/emergency-broadcasts/{broadcast_id}/dispatch"
-    )
-    headers = {"X-Device-Key": occupancy_data["device_key"]}
-    for _ in range(2):
-        assert unauthenticated_client.post(url, headers=headers).status_code == 200
-    assert [
-        item["event_type"]
-        for item in client.get("/api/logs/communication").json["items"]
-    ] == ["BROADCAST_DISPATCHED"]
-    assert client.get("/api/logs/events?event_type=EMERGENCY_BROADCAST_CREATED").json[
-        "items"
-    ][0]["resource_id"] == str(broadcast_id)
-    assert client.get("/api/logs/audit?event_type=CREATE_EMERGENCY_BROADCAST").json[
-        "items"
-    ][0]["resource_id"] == str(broadcast_id)
 
     assert unauthenticated_client.get("/test-system-error").status_code == 500
     assert client.get("/api/logs/system").json["items"][0]["event_type"] == (

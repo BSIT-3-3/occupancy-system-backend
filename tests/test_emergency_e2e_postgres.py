@@ -145,18 +145,18 @@ def test_five_node_delivery_remote_stop_and_republication(e2e):
     assert newer != bid
 
 
-def test_physical_button_and_cancel_paths(e2e):
-    app, client, nodes, rooms, _, gateway, runtime, _, _ = e2e
+def test_assistance_button_cannot_terminate_and_cancel_paths(e2e):
+    app, client, nodes, rooms, _, _, runtime, _, _ = e2e
     bid, targets = publish(e2e, [rooms[0]], "button")
     runtime.poll_once(nodes[0].device_id)
     until(lambda: nodes[0].alarm)
-    gateway.drop.add("REPORT_RECEIPT")
-    assert nodes[0].press_button()
+    assert nodes[0].press_button() == "REQUESTED"
+    assert nodes[0].alarm
+    assert target_state(app, targets[0])[1] == "UNRESOLVED"
+    assert admin(client, bid, f"targets/{targets[0]}/resolve", "desktop-resolve").status_code == 200
+    runtime.poll_once(nodes[0].device_id)
     until(lambda: target_state(app, targets[0])[1] == "RELEASED")
-    assert nodes[0].state["pending"]
-    nodes[0].next_report = 0
-    until(lambda: not nodes[0].state["pending"])
-    assert target_state(app, targets[0])[2:] == ("RESOLVED", "PHYSICAL_REPORT")
+    assert target_state(app, targets[0])[2:] == ("RESOLVED", "STOP_ACK")
     assert client.get(f"/api/admin/em1/broadcasts/{bid}").status_code == 200
     pending_id, pending_targets = publish(e2e, [rooms[1]], "never-sent")
     cancelled = admin(client, pending_id, f"targets/{pending_targets[0]}/cancel", "cancel-before")
@@ -269,16 +269,16 @@ def test_faults_retries_and_node_restart_preserve_reservation(e2e):
     assert not after_stop.alarm and alert_id in after_stop.state["tombstones"]
 
 
-def test_physical_and_admin_termination_race_is_idempotent(e2e):
+def test_assistance_button_and_admin_termination_race_is_idempotent(e2e):
     app, client, nodes, rooms, _, _, runtime, _, _ = e2e
     bid, targets = publish(e2e, [rooms[0]], "race")
     assert runtime.poll_once(nodes[0].device_id)
     until(lambda: nodes[0].alarm)
     with ThreadPoolExecutor(max_workers=2) as executor:
-        physical = executor.submit(nodes[0].press_button)
+        assistance = executor.submit(nodes[0].press_button)
         remote = executor.submit(admin, client, bid,
             f"targets/{targets[0]}/resolve", "race-resolve")
-        assert physical.result() is True
+        assert assistance.result() == "REQUESTED"
         assert remote.result().status_code == 200
     runtime.poll_once(nodes[0].device_id)
     until(lambda: target_state(app, targets[0])[1] == "RELEASED")
@@ -287,7 +287,7 @@ def test_physical_and_admin_termination_race_is_idempotent(e2e):
         rows = db.session.query(EmergencyAcknowledgment).filter_by(
             target_id=targets[0]).all()
         assert len([r for r in rows if r.method == "ADMIN"]) == 1
-        assert len([r for r in rows if r.method == "PHYSICAL"]) <= 1
+        assert len([r for r in rows if r.method == "PHYSICAL"]) == 0
         assert db.session.query(EmergencyCommand).filter_by(
             target_id=targets[0], kind="STOP").count() <= 1
         assert db.session.query(EmergencyCommandAttempt).filter_by(

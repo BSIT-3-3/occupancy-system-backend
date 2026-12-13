@@ -6,6 +6,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+from flask import current_app
 from sqlalchemy import select
 
 from database.extensions import db
@@ -53,7 +54,8 @@ def create_challenge(enrollment_id, *, actor_id, purpose, now=None):
         enrollment = db.session.execute(select(DeviceEnrollment).where(
             DeviceEnrollment.enrollment_id == enrollment_id).with_for_update()
             .execution_options(populate_existing=True)).scalar_one()
-        if enrollment.device_kind != "SIMULATED":
+        if (enrollment.device_kind == "PHYSICAL" and
+                current_app.config.get("EM1_PHYSICAL_TEST_PREP_ENABLED") is not True):
             raise ConfigurationError("Physical provisioning verification is disabled")
         if enrollment.stage != "CONFIGURATION_ISSUED":
             raise ConflictError("Configuration must be issued before verification")
@@ -110,7 +112,8 @@ def verify_proof(device_id, enrollment_id, challenge_id, *, nonce_hex, proof_hex
             .execution_options(populate_existing=True)).scalar_one_or_none()
         if enrollment is None or enrollment.device_id != device_id:
             raise NotFoundError("Enrollment does not belong to device")
-        if enrollment.device_kind != "SIMULATED":
+        if (enrollment.device_kind == "PHYSICAL" and
+                current_app.config.get("EM1_PHYSICAL_TEST_PREP_ENABLED") is not True):
             raise ConfigurationError("Physical provisioning verification is disabled")
         if enrollment.stage != "CONFIGURATION_ISSUED":
             raise ConflictError("Enrollment is not awaiting verification")

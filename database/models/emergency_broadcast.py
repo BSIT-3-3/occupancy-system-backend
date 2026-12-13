@@ -11,7 +11,7 @@ class EmergencyBroadcast(db.Model):
         db.DateTime(timezone=True), server_default=db.func.now(), nullable=False
     )
     protocol_mode = db.Column(
-        db.String(10), nullable=False, default="LEGACY", server_default="LEGACY"
+        db.String(10), nullable=False, default="EM1", server_default="EM1"
     )
     schedule_state = db.Column(db.String(20))
     version = db.Column(db.Integer, nullable=False, default=1, server_default="1")
@@ -29,10 +29,9 @@ class EmergencyBroadcast(db.Model):
         cascade="all, delete-orphan",
     )
     __table_args__ = (
-        db.CheckConstraint("protocol_mode IN ('LEGACY', 'EM1')", name="ck_emergency_protocol_mode"),
+        db.CheckConstraint("protocol_mode = 'EM1'", name="ck_emergency_protocol_mode"),
         db.CheckConstraint(
-            "(protocol_mode = 'LEGACY' AND schedule_state IS NULL) OR "
-            "(protocol_mode = 'EM1' AND schedule_state IN ('ACTIVE', 'HELD', 'CLOSED'))",
+            "schedule_state IS NOT NULL AND schedule_state IN ('ACTIVE', 'HELD', 'CLOSED')",
             name="ck_emergency_schedule_mode",
         ),
         db.CheckConstraint("version > 0", name="ck_emergency_broadcast_version"),
@@ -329,39 +328,4 @@ class EmergencyOperation(db.Model):
         ),
         db.CheckConstraint("length(request_fingerprint) = 64", name="ck_emergency_operation_fingerprint"),
         db.CheckConstraint("length(trim(idempotency_key)) > 0", name="ck_emergency_operation_key"),
-    )
-
-
-class EmergencyLegacyBlocker(db.Model):
-    """Conservative, durable hold on historical delivery ambiguity."""
-
-    __tablename__ = "emergency_legacy_blocker"
-
-    blocker_id = db.Column(db.Integer, primary_key=True)
-    target_id = db.Column(db.Integer, db.ForeignKey("emergency_broadcast_target.target_id"),
-                          nullable=False)
-    room_id = db.Column(db.Integer, db.ForeignKey("room.room_id"), nullable=False)
-    device_id = db.Column(db.String(20), db.ForeignKey("room_device.device_id"))
-    state = db.Column(db.String(10), nullable=False, default="OPEN", server_default="OPEN")
-    evidence_kind = db.Column(db.String(20))
-    evidence_reference = db.Column(db.String(120))
-    reason = db.Column(db.String(500))
-    cleared_by = db.Column(db.Integer, db.ForeignKey("users.user_id"))
-    created_at = db.Column(db.DateTime(timezone=True), server_default=db.func.now(), nullable=False)
-    cleared_at = db.Column(db.DateTime(timezone=True))
-
-    __table_args__ = (
-        db.UniqueConstraint("target_id", name="uq_emergency_legacy_blocker_target"),
-        db.CheckConstraint("state IN ('OPEN', 'CLEARED')", name="ck_emergency_legacy_blocker_state"),
-        db.CheckConstraint(
-            "(state = 'OPEN' AND evidence_kind IS NULL AND evidence_reference IS NULL "
-            "AND reason IS NULL AND cleared_by IS NULL AND cleared_at IS NULL) OR "
-            "(state = 'CLEARED' AND evidence_kind IN ('NEVER_SENT', 'STOP_ACK', 'LOCAL_REPORT') "
-            "AND evidence_reference IS NOT NULL AND length(trim(evidence_reference)) > 0 "
-            "AND reason IS NOT NULL AND length(trim(reason)) > 0 AND cleared_by IS NOT NULL "
-            "AND cleared_at IS NOT NULL)",
-            name="ck_emergency_legacy_blocker_clearance",
-        ),
-        db.Index("ix_emergency_legacy_blocker_device", "device_id", "state"),
-        db.Index("ix_emergency_legacy_blocker_room", "room_id", "state"),
     )

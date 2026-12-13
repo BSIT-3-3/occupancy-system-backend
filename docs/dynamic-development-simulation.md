@@ -4,9 +4,9 @@ Dynamic mode requires `EM1_DEV_SIMULATION_ENABLED=1`,
 `EM1_DEV_DYNAMIC_ENABLED=1`, `EM1_DEV_DATABASE_NAME` equal to `DB_NAME`,
 `DEVICE_PROVISIONING_API_ENABLED=1`,
 `DEVICE_DYNAMIC_CREDENTIALS_ENABLED=1`, and a private
-`DEVICE_PROVISIONING_SECRET_DIR`. It requires migration `d2a7c1e9f405` and
-keeps Flask TESTING off. This configuration is **not** enabled for the main
-development database yet.
+`DEVICE_PROVISIONING_SECRET_DIR`. It requires migration `f4e8c2a19b67` and
+keeps Flask TESTING off. This configuration is enabled for the local development
+database.
 
 `server.py` validates the configured database identity and migration before
 creating a private `.simulator/em1-dynamic-agent.json` pairing file. The
@@ -34,8 +34,8 @@ STOP tombstones, active alert, and pending reports remain in the node file.
 The five-node limit is checked by the provisioning service, discovery endpoint,
 runtime, Gateway, and Bridge. A capacity or pairing mismatch fails visibly.
 
-The previous static manifest mode and isolated test harness remain available
-for regression testing. The dynamic mode does not use physical serial
+The isolated test harness remains available for regression testing. The
+previous static manifest mode has been removed. Dynamic mode does not use physical serial
 transport and does not enable operational EM1 publication.
 
 For the existing local `dbrooms` development database, run
@@ -46,5 +46,6 @@ to the existing `.env`. It does not provision devices. Daily startup is
 application. The simulator may initially discover zero active nodes. A new
 simulated device is discovered after administrator provisioning, configuration
 issuance, simulator proof, and activation through Device Management. Existing
-DEV001/DEV002 remain blocked by the historical LEGACY exposure until the
-separate cleanup proposal is approved and executed.
+The reviewed LEGACY test records were deleted after a restore-verified backup.
+DEV001/DEV002 can now enter dynamic provisioning; they still require
+authenticated verification and activation before EM1 publication.

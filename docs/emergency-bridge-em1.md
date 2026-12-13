@@ -1,5 +1,10 @@
 # EM-FIX-05.2.1 Gateway Bridge handoff
 
+Current policy update: the Bridge no longer forwards LOCAL_TERMINATED frames.
+The Room Node button controls assistance only; administrator Resolve or Cancel
+creates STOP and the node automatically returns an authenticated STOP ACK.
+Historical physical-button scenarios below are superseded.
+
 ## What runs now
 
 `api/gateway/bridge.py` still starts the physical serial adapter **only for

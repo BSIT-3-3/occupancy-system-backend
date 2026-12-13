@@ -13,8 +13,6 @@ from database.models.emergency_broadcast import (
     EmergencyBroadcastTarget,
     EmergencyCommand,
     EmergencyCommandAttempt,
-    EmergencyLegacyBlocker,
-    EmergencyOperation,
     EmergencyRadioKeyVersion,
 )
 from database.models.room import Room
@@ -242,40 +240,6 @@ def test_admin_and_physical_evidence_are_distinct_and_deduplicated(app):
                 target_id=targets[1].target_id, method="ADMIN",
                 administrator_id=app.config["TEST_ADMIN_ID"],
                 administrator_at=datetime.now(UTC), reason="",
-            ))
-            db.session.flush()
-        db.session.rollback()
-
-
-def test_legacy_blocker_clearance_and_operation_idempotency(app):
-    _seed(app)
-    with app.app_context():
-        legacy = EmergencyBroadcast(message_text="Historical", created_by=1)
-        db.session.add(legacy)
-        db.session.flush()
-        room_id = db.session.get(RoomDevice, "EM-DEV-1").room_id
-        target = EmergencyBroadcastTarget(broadcast_id=legacy.broadcast_id, room_id=room_id)
-        db.session.add(target)
-        db.session.flush()
-        blocker = EmergencyLegacyBlocker(target_id=target.target_id, room_id=room_id)
-        operation = EmergencyOperation(
-            scope="PUBLISH", actor_id=app.config["TEST_ADMIN_ID"],
-            idempotency_key="request-1", request_fingerprint="c" * 64,
-            broadcast_id=legacy.broadcast_id,
-        )
-        db.session.add_all((blocker, operation))
-        db.session.commit()
-        assert legacy.protocol_mode == "LEGACY"
-        assert target.reservation_state is None
-        assert blocker.device_id is None
-        blocker.state = "CLEARED"
-        with pytest.raises(IntegrityError):
-            db.session.flush()
-        db.session.rollback()
-        with pytest.raises(IntegrityError):
-            db.session.add(EmergencyOperation(
-                scope="PUBLISH", actor_id=app.config["TEST_ADMIN_ID"],
-                idempotency_key="request-1", request_fingerprint="d" * 64,
             ))
             db.session.flush()
         db.session.rollback()

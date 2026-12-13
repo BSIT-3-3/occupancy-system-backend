@@ -1,5 +1,12 @@
 # EM1 protocol contract (EM-FIX-05.1.2)
 
+Current policy: only administrator desktop actions can request termination.
+The Room Node button controls assistance only. `LOCAL_TERMINATED` and
+`REPORT_RECEIPT` remain allocated historical opcode values, but current
+firmware and simulator do not emit them; the Bridge drops local reports and
+the gateway node-event endpoint rejects them with HTTP 410. Resolution still
+requires a verified STOP ACK or conclusive NEVER_PERMITTED evidence.
+
 This document fixes the byte contract for the transport-independent codec. EM1
 publication, serial transmission, and physical actuation remain disabled. The
 choices below complete wire details absent from the available EM-FIX-04.2

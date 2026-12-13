@@ -12,7 +12,6 @@ from database.models.emergency_broadcast import (
     EmergencyBroadcastTarget,
     EmergencyCommand,
     EmergencyCommandAttempt,
-    EmergencyLegacyBlocker,
     EmergencyOperation,
     EmergencyRadioKeyVersion,
 )
@@ -27,12 +26,6 @@ from services.emergency_command.commands import (
 from services.emergency_command.publication import publish_em1
 from services.emergency_command.reservations import release_target_reservation
 from services.emergency_command.transitions import can_retry, transition_command
-from services.emergency_notification.broadcast import (
-    pending_for_device,
-    record_acknowledgment,
-    record_dispatch,
-    record_failure,
-)
 from services.errors import ConfigurationError, ConflictError, InvalidReferenceError
 from services.room.room import deactivate_room, update_room
 
@@ -174,7 +167,7 @@ def test_publication_rejects_invalid_message_and_ineligible_devices(app):
         assert db.session.query(EmergencyBroadcast).filter_by(protocol_mode="EM1").count() == 0
 
 
-def test_reservation_and_legacy_blockers_reject_whole_publication(app):
+def test_reservation_rejects_whole_publication(app):
     with app.app_context():
         first_room, first_device = provision(4)
         second_room, second_device = provision(5)
@@ -183,28 +176,6 @@ def test_reservation_and_legacy_blockers_reject_whole_publication(app):
             publish(app, [second_room.room_id, first_room.room_id], key="request-2")
         assert db.session.query(EmergencyBroadcast).filter_by(protocol_mode="EM1").count() == 1
 
-        old = EmergencyBroadcast(message_text="Legacy", created_by=app.config["TEST_ADMIN_ID"])
-        db.session.add(old)
-        db.session.flush()
-        pinned = EmergencyBroadcastTarget(
-            broadcast_id=old.broadcast_id, room_id=second_room.room_id,
-            recipient_device_id=second_device.device_id,
-        )
-        db.session.add(pinned)
-        db.session.flush()
-        db.session.add(EmergencyLegacyBlocker(
-            target_id=pinned.target_id, room_id=second_room.room_id,
-            device_id=second_device.device_id, state="OPEN"
-        ))
-        db.session.commit()
-        with pytest.raises(ConflictError):
-            publish(app, [second_room.room_id], key="request-3")
-        blocker = db.session.query(EmergencyLegacyBlocker).one()
-        blocker.device_id = None
-        db.session.commit()
-        with pytest.raises(ConflictError):
-            publish(app, [second_room.room_id], key="request-4")
-        assert db.session.query(EmergencyLegacyBlocker).one().state == "OPEN"
         assert first_device.device_id != second_device.device_id
 
 
@@ -430,20 +401,3 @@ def test_physical_and_stop_ack_release_require_persisted_evidence(app):
         release_target_reservation(second_target.target_id, "STOP_ACK")
         db.session.commit()
         assert second_target.final_outcome == "RESOLVED"
-
-
-def test_legacy_mutation_services_ignore_em1_targets(app):
-    with app.app_context():
-        room, device = provision(12)
-        target, _ = target_and_alert(publish(app, [room.room_id]))
-        assert pending_for_device(device) == []
-        assert record_dispatch(broadcast_id=target.broadcast_id,
-                               room_id=room.room_id, device_id=device.device_id) is None
-        assert record_failure(broadcast_id=target.broadcast_id, room_id=room.room_id,
-                              device_id=device.device_id, reason="test") is None
-        assert record_acknowledgment(
-            broadcast_id=target.broadcast_id, room_id=room.room_id,
-            device_id=device.device_id, allowed_prior_statuses={"PENDING", "DISPATCHED"}
-        ) is None
-        assert target.delivery_status == "PENDING"
-        assert target.reservation_state == "UNRESOLVED"

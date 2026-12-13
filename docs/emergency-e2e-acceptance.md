@@ -1,5 +1,10 @@
 # EM-FIX-05.2.3 simulated end-to-end acceptance
 
+Current policy update: the physical-button termination scenario below is
+historical. The simulator button now toggles assistance and cannot release an
+emergency reservation. Desktop Resolve or Cancel requires verified STOP ACK
+after possible ALERT exposure.
+
 ## Environment and trust boundary
 
 The automated acceptance run used newly generated `phase7832_races_em523_...`

@@ -13,8 +13,6 @@ _AUDITED_BLUEPRINTS = {
     "device_management": "device",
     "assistance": "assistance_request",
     "occupancy": "occupancy_event",
-    "emergency_broadcast": "emergency_broadcast",
-    "emergency_broadcast_api": "emergency_broadcast",
 }
 _RESOURCE_IDS = (
     "user_id",
@@ -143,7 +141,7 @@ def _entry_for_response(response):
         }
 
     if (
-        blueprint == "gateway" or blueprint == "emergency_broadcast_gateway"
+        blueprint == "gateway"
     ) and status in (400, 401, 403, 404, 409):
         path_device = (request.view_args or {}).get("device_id")
         return {

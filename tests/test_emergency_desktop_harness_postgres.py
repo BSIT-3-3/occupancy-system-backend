@@ -169,7 +169,7 @@ def test_network_login_socket_delivery_and_resolve_all(harness):
         try:
             with engine.connect() as connection:
                 assert connection.scalar(text("SELECT version_num FROM alembic_version")) \
-                       == "e5f1a1b2c3d4"
+                       == "f4e8c2a19b67"
                 assert connection.scalar(text("SELECT count(*) FROM room_device")) == 5
         finally:
             engine.dispose()
@@ -188,7 +188,7 @@ def test_network_login_socket_delivery_and_resolve_all(harness):
         assert listed.json()["items"][0]["protocol_mode"] == "EM1"
         assert publish(base, token, selected, "conflicting-network").status_code == 409
         assert requests.get(base + "/api/admin/emergency-broadcasts", headers=headers(token),
-                            timeout=3).status_code == 200
+                            timeout=3).status_code == 404
         resolved = requests.post(base + f"/api/admin/em1/broadcasts/{bid}/resolve-all",
             json={"reason": "Network acceptance"}, headers=headers(token, "network-resolve-all"), timeout=3)
         assert resolved.status_code == 200, resolved.text
@@ -207,8 +207,7 @@ def test_network_login_socket_delivery_and_resolve_all(harness):
                      "Transfer-Encoding": "chunked"}, timeout=3)
         assert oversized.status_code == 413, oversized.text
 
-        # The same actual HTTP server handles individual termination and the
-        # signed physical-button report produced by the console control.
+        # The actual HTTP server handles individual desktop termination.
         one = publish(base, token, selected[:1], "individual-resolve")
         assert one.status_code == 201, one.text
         individual_id = one.json()["broadcast_id"]
@@ -221,16 +220,22 @@ def test_network_login_socket_delivery_and_resolve_all(harness):
         until(lambda: detail(base, token, individual_id)["targets"][0]["reservation_state"]
               == "RELEASED")
 
-        three = publish(base, token, [selected[0]], "physical-report")
+        three = publish(base, token, [selected[0]], "assistance-button")
         assert three.status_code == 201, three.text
-        physical_id = three.json()["broadcast_id"]
-        until(lambda: detail(base, token, physical_id)["targets"][0]["delivery_status"]
+        button_id = three.json()["broadcast_id"]
+        button_target = three.json()["targets"][0]["target_id"]
+        until(lambda: detail(base, token, button_id)["targets"][0]["delivery_status"]
               == "ACKNOWLEDGED")
         commands.put("button 1")
-        until(lambda: detail(base, token, physical_id)["targets"][0]["reservation_state"]
+        time.sleep(0.25)
+        assert detail(base, token, button_id)["targets"][0]["reservation_state"] == "UNRESOLVED"
+        assert requests.post(
+            base + f"/api/admin/em1/broadcasts/{button_id}/targets/{button_target}/resolve",
+            json={"reason": "Desktop-only button test"}, headers=headers(token, "button-stop"),
+            timeout=3).status_code == 200
+        until(lambda: detail(base, token, button_id)["targets"][0]["reservation_state"]
               == "RELEASED")
-        assert detail(base, token, physical_id)["targets"][0]["termination_evidence"] \
-               == "PHYSICAL_REPORT"
+        assert detail(base, token, button_id)["targets"][0]["termination_evidence"] == "STOP_ACK"
 
         cancel = publish(base, token, selected[:1], "cancel-network")
         assert cancel.status_code == 201, cancel.text

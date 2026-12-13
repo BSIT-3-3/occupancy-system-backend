@@ -1,5 +1,5 @@
-from datetime import UTC, datetime, timedelta
 import time
+from datetime import UTC, datetime, timedelta
 
 from database.extensions import db
 from database.models.device_status_log import DeviceStatusLog
@@ -109,7 +109,7 @@ def test_gateway_rejects_invalid_message_and_inactive_room_command_poll(
         f"/api/gateway/devices/{occupancy_data['device_id']}/emergency-broadcasts/pending",
         headers=headers,
     )
-    assert pending.status_code == 403
+    assert pending.status_code == 404
 
 
 def test_one_gateway_records_events_from_two_registered_nodes(app, client, occupancy_data):
@@ -195,8 +195,9 @@ def test_serial_bridge_preserves_node_identity_and_device_credentials(monkeypatc
 def test_valid_unchanged_status_still_heartbeats_but_suppresses_duplicate_operations(
     app, client, occupancy_data, monkeypatch
 ):
-    from api.gateway import bridge
     import requests
+
+    from api.gateway import bridge
 
     class ClientResponse:
         def __init__(self, response):
@@ -260,16 +261,9 @@ def test_valid_unchanged_status_still_heartbeats_but_suppresses_duplicate_operat
 def test_invalid_or_unmapped_simulator_packets_do_not_heartbeat(monkeypatch):
     import importlib
 
-    from api.gateway import bridge
     import node_simulator
+    from api.gateway import bridge
 
-    monkeypatch.setattr(
-        bridge.serial,
-        "Serial",
-        lambda *args, **kwargs: (_ for _ in ()).throw(
-            AssertionError("Simulator import must not open serial hardware")
-        ),
-    )
     node_simulator = importlib.reload(node_simulator)
     assert callable(node_simulator.process_message)
     calls = []
@@ -284,8 +278,9 @@ def test_invalid_or_unmapped_simulator_packets_do_not_heartbeat(monkeypatch):
 
 
 def test_heartbeat_failure_does_not_block_occupancy_or_assistance(monkeypatch):
-    from api.gateway import bridge
     import requests
+
+    from api.gateway import bridge
 
     calls = []
 

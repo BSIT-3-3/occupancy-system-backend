@@ -189,7 +189,7 @@ def test_simulation_gate_device_scope_and_claim_idempotency(setup_em1):
     assert claim(client, command_id, number=2).status_code == 404
 
 
-def test_challenge_ack_before_tx_and_physical_receipt(setup_em1):
+def test_challenge_ack_before_tx_and_local_termination_rejected(setup_em1):
     app, client, _, _, ids = setup_em1
     command_id = ids["alert_id"]
     claimed = claim(client, command_id).json
@@ -224,20 +224,10 @@ def test_challenge_ack_before_tx_and_physical_receipt(setup_em1):
     )).decode()
     physical = client.post(path("EM-GW-1", "emergency-node-events"),
                            json={"frame_b64": signed_report}, headers=headers())
-    assert physical.status_code == 200, physical.json
-    assert physical.json["resolution_pending"] is False
-    receipt = decode_authenticated_frame(
-        base64.b64decode(physical.json["report_receipt_frame_b64"]),
-        device_id="EM-GW-1", expected_radio_address=1, key_provider=RadioKeys(),
-    )
-    assert receipt.opcode is Opcode.REPORT_RECEIPT
-    assert receipt.command_id == command_id
-    assert receipt.freshness_token == report.freshness_token
-    assert receipt.payload == report.payload
+    assert physical.status_code == 410, physical.json
     repeated = client.post(path("EM-GW-1", "emergency-node-events"),
                            json={"frame_b64": signed_report}, headers=headers())
-    assert repeated.status_code == 200
-    assert repeated.json["duplicate"]
+    assert repeated.status_code == 410
     conflicting_report = Frame(
         opcode=Opcode.LOCAL_TERMINATED, key_id=1, radio_address=1,
         command_id=command_id, freshness_token=b"report03", payload=report.payload,
@@ -248,9 +238,10 @@ def test_challenge_ack_before_tx_and_physical_receipt(setup_em1):
     )).decode()
     assert client.post(path("EM-GW-1", "emergency-node-events"),
                        json={"frame_b64": conflicting_signed},
-                       headers=headers()).status_code == 409
+                       headers=headers()).status_code == 410
     with app.app_context():
-        assert db.session.query(EmergencyAcknowledgment).filter_by(method="PHYSICAL").count() == 1
+        assert db.session.query(EmergencyAcknowledgment).filter_by(method="PHYSICAL").count() == 0
+        assert db.session.get(EmergencyBroadcastTarget, ids["target_id"]).reservation_state == "UNRESOLVED"
 
 
 def test_challenge_rejections_lease_recovery_and_timeout(setup_em1):
@@ -531,7 +522,7 @@ def test_stop_preempts_unpermitted_alert_retry_claim(setup_em1):
         assert alert.claim_generation > retry_claim["claim_generation"]
 
 
-def test_stop_ack_releases_after_physical_report_is_held(setup_em1):
+def test_stop_ack_releases_after_local_report_is_rejected(setup_em1):
     app, client, clock, provider, ids = setup_em1
     alert_id = ids["alert_id"]
     alert_claim = claim(client, alert_id).json
@@ -554,8 +545,9 @@ def test_stop_ack_releases_after_physical_report_is_held(setup_em1):
     )).decode()
     physical = client.post(path("EM-GW-1", "emergency-node-events"),
                            json={"frame_b64": signed_report}, headers=headers())
-    assert physical.status_code == 200, physical.json
-    assert physical.json["resolution_pending"] is True
+    assert physical.status_code == 410, physical.json
+    with app.app_context():
+        assert db.session.get(EmergencyBroadcastTarget, ids["target_id"]).reservation_state == "UNRESOLVED"
     clock.advance(5)
     listed = client.get(path("EM-GW-1", "emergency-commands/available"),
                         headers=headers())

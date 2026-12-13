@@ -1,4 +1,4 @@
-"""Simulator-only EM1 coordination for the existing Gateway Bridge."""
+"""EM1 coordination for the simulator and explicitly gated physical tests."""
 
 import base64
 import hashlib
@@ -102,8 +102,10 @@ class EmergencyBridge:
 
     def __init__(self, *, transport, devices, api, status_handler,
                  em1_enabled=False, poll_seconds=2, poll_jitter=0.1,
-                 clock=None, random_source=None, bridge_id=None):
-        if em1_enabled and isinstance(transport, SerialDuplexTransport):
+                 clock=None, random_source=None, bridge_id=None,
+                 physical_test_enabled=False):
+        if (em1_enabled and isinstance(transport, SerialDuplexTransport)
+                and physical_test_enabled is not True):
             raise ValueError("Physical EM1 transport is disabled")
         if not 0.1 <= poll_seconds <= 60 or not 0 <= poll_jitter <= 0.5:
             raise ValueError("Invalid bounded EM1 poll configuration")
@@ -249,8 +251,8 @@ class EmergencyBridge:
                 continue
             try:
                 self.status_handler(value)
-            except Exception as error:  # noqa: BLE001 -- protect serial reader from legacy HTTP failures
-                # A failed legacy HTTP operation must not stop serial reads.
+            except Exception as error:  # noqa: BLE001 -- isolate status forwarding failures
+                # A failed occupancy or assistance HTTP operation must not stop reads.
                 _logger.warning("Legacy status handler failed: %s", type(error).__name__)
                 continue
 
@@ -414,26 +416,12 @@ class EmergencyBridge:
         if frame.opcode is Opcode.ACK:
             suffix = "emergency-command-acks"
         elif frame.opcode is Opcode.LOCAL_TERMINATED:
-            suffix = "emergency-node-events"
+            return True  # Obsolete node-side termination is never forwarded.
         else:
             return True
-        status, payload = self.api.call(device, "POST", suffix,
+        status, _payload = self.api.call(device, "POST", suffix,
             body={"frame_b64": base64.b64encode(envelope.frame).decode("ascii")})
-        if status is None:
-            return False
-        if frame.opcode is Opcode.LOCAL_TERMINATED and status == 200:
-            try:
-                receipt = base64.b64decode(payload["report_receipt_frame_b64"], validate=True)
-                parsed, _ = parse_unverified_frame(receipt)
-            except (KeyError, ValueError, FrameError):
-                return True
-            if (parsed.opcode is Opcode.REPORT_RECEIPT
-                    and parsed.command_id == frame.command_id
-                    and parsed.radio_address == frame.radio_address
-                    and parsed.freshness_token == frame.freshness_token
-                    and parsed.payload == frame.payload):
-                self._enqueue_frame(receipt, priority=0)
-        return True
+        return status is not None
 
     def _forward_challenge(self, device, frame, raw):
         with self.lock:
