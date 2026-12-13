@@ -89,9 +89,13 @@ def rejected_stop(setup):
 def test_rejected_stop_recovery_grants_exactly_one_attempt(setup_em1, finish):
     app, client, clock, _, _ids = setup_em1
     stop_id = rejected_stop(setup_em1)
+    broadcast_id = _ids["broadcast_id"]
+    detail_url = f"/api/admin/em1/broadcasts/{broadcast_id}"
+    assert "RECOVER_STOP" in client.get(detail_url).json["targets"][0]["available_actions"]
     url = f"/api/admin/em1/commands/{stop_id}/recover"
     recovered = action(client, url, key="recovery")
     assert recovered.status_code == 200, recovered.json
+    assert "RECOVER_STOP" not in client.get(detail_url).json["targets"][0]["available_actions"]
     assert action(client, url, key="recovery").json == recovered.json
     assert action(client, url, key="second-recovery").status_code == 409
     with app.app_context():
@@ -113,6 +117,53 @@ def test_rejected_stop_recovery_grants_exactly_one_attempt(setup_em1, finish):
         assert command.transmission_state == ("ACK_STOPPED" if finish == "ack" else "UNKNOWN")
         assert len(command.attempts) == 2
         assert command.attempts[0].ack_result == "REJECTED_BUSY"
+        assert command.target.reservation_state == ("RELEASED" if finish == "ack" else "UNRESOLVED")
+    assert ("RECOVER_STOP" in client.get(detail_url).json["targets"][0]["available_actions"]) == (finish == "timeout")
+
+
+def test_stop_timeouts_retry_three_times_then_require_admin_recovery(setup_em1):
+    app, client, clock, _, ids = setup_em1
+    enrich(app, ids)
+    alert_claim = claim(client, ids["alert_id"]).json
+    assert authorize(client, ids["alert_id"], alert_claim).status_code == 200
+    terminated = action(client, admin_path(ids, "cancel"))
+    assert terminated.status_code == 200
+    stop_id = next(c["command_id"] for c in terminated.json["targets"][0]["commands"]
+                   if c["kind"] == "STOP")
+    clock.advance(5)
+    generation = 0
+    for ordinal in (1, 2, 3):
+        claimed = claim(client, stop_id, expected_generation=generation,
+                        request_id=f"stop-timeout-{ordinal}").json
+        permitted = authorize(client, stop_id, claimed,
+                              challenge=node_challenge(
+                                  claimed, token=f"stop{ordinal:04d}".encode()))
+        assert permitted.status_code == 200, permitted.json
+        clock.advance(5)
+        available = client.get(path("EM-GW-1", "emergency-commands/available"),
+                               headers=headers())
+        assert available.status_code == 200
+        if ordinal < 3:
+            assert available.json["items"][0]["command_id"] == stop_id
+            generation = available.json["items"][0]["claim_generation"]
+        else:
+            assert available.json["items"] == []
+    detail_url = f"/api/admin/em1/broadcasts/{ids['broadcast_id']}"
+    target = client.get(detail_url).json["targets"][0]
+    assert target["reservation_state"] == "UNRESOLVED"
+    assert target["intent"] == "CANCEL"
+    assert "RECOVER_STOP" in target["available_actions"]
+    recovered = action(client, f"/api/admin/em1/commands/{stop_id}/recover",
+                       key="cancel-recovery", reason="Retry confirmed termination")
+    assert recovered.status_code == 200
+    assert recovered.json["command_id"] == stop_id
+    assert recovered.json["attempt_limit"] == 4
+    assert action(client, f"/api/admin/em1/commands/{stop_id}/recover",
+                  key="another-recovery").status_code == 409
+    with app.app_context():
+        assert db.session.query(EmergencyCommand).filter_by(
+            target_id=ids["target_id"], kind="STOP").count() == 1
+        assert db.session.get(EmergencyCommand, stop_id).target.reservation_state == "UNRESOLVED"
 
 
 def test_unknown_length_gateway_body_is_bounded(setup_em1):

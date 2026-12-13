@@ -218,6 +218,20 @@ def test_bridge_alert_stop_reports_and_ack_flow(setup_em1):
     assert all(not thread.is_alive() for thread in threads)
 
 
+def test_signed_permit_uses_server_remaining_time_across_clock_skew(setup_em1):
+    app, _, clock, _, ids = setup_em1
+    runtime, _transport, _ = _bridge(app, clock)
+    assert runtime.poll_once("EM-GW-1")
+    request = runtime.write_queue.get_nowait()[2]
+    challenge = _challenge(parse_serial_envelope(request.line).frame)
+    runtime.clock = lambda: clock() + timedelta(seconds=15)
+    assert runtime._forward(parse_serial_envelope(encode_frame_envelope("RX", challenge)))
+    job = runtime.write_queue.get_nowait()[2]
+    assert job.attempt.command_id == ids["alert_id"]
+    assert job.deadline > runtime.clock()
+    runtime.stop()
+
+
 def test_bridge_drops_obsolete_local_termination_report(setup_em1):
     app, _, clock, _, ids = setup_em1
     runtime, transport, api = _bridge(app, clock)

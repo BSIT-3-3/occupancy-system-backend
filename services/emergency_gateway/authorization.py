@@ -112,6 +112,7 @@ def authorize_send(device_id: str, command_id: int, *, claim_token: str,
                 "command_id": command_id, "attempt_id": existing.attempt_id,
                 "claim_generation": claim_generation,
                 "permit_deadline": _as_utc(existing.permit_deadline).isoformat(),
+                "server_now": now.isoformat(),
                 "command_frame_b64": frame_to_base64(signed), "duplicate": True,
             }
             db.session.rollback()
@@ -172,6 +173,7 @@ def authorize_send(device_id: str, command_id: int, *, claim_token: str,
             "command_id": command_id, "attempt_id": attempt.attempt_id,
             "claim_generation": claim_generation,
             "permit_deadline": deadline.isoformat(),
+            "server_now": now.isoformat(),
             "command_frame_b64": frame_to_base64(signed), "duplicate": False,
         }
         commit_target(target, "PERMITTED")

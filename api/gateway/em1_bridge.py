@@ -11,7 +11,7 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -451,6 +451,7 @@ class EmergencyBridge:
             claim = self.claims.get(device.device_id)
         if claim is None or claim.command_id != frame.command_id or claim.deadline <= self.clock():
             return True
+        started = time.monotonic()
         status, payload = self.api.call(device, "POST",
             f"emergency-commands/{frame.command_id}/authorize-send", body={
                 "claim_token": claim.token, "claim_generation": claim.generation,
@@ -465,6 +466,10 @@ class EmergencyBridge:
                         self.claims.pop(device.device_id, None)
             return True
         deadline = _deadline(payload.get("permit_deadline"))
+        server_now = _deadline(payload.get("server_now"))
+        if deadline is not None and server_now is not None:
+            remaining = (deadline - server_now).total_seconds() - (time.monotonic() - started)
+            deadline = self.clock() + timedelta(seconds=max(0, remaining))
         try:
             signed = base64.b64decode(payload["command_frame_b64"], validate=True)
             command, _ = parse_unverified_frame(signed)
@@ -480,6 +485,8 @@ class EmergencyBridge:
                 or command.opcode is not (Opcode.STOP if claim.kind == "STOP" else Opcode.ALERT)
                 or type(payload.get("attempt_id")) is not int
                 or payload.get("claim_generation") != claim.generation):
+            _logger.warning("EM1 signed permit rejected locally device=%s command=%d",
+                            device.device_id, claim.command_id)
             return True
         attempt = Attempt(device.device_id, claim.command_id, payload["attempt_id"],
                           claim.generation, hashlib.sha256(signed).hexdigest())

@@ -27,6 +27,8 @@ def app():
             "DEVICE_PROVISIONING_API_ENABLED": False,
             "DEVICE_DYNAMIC_CREDENTIALS_ENABLED": False,
             "DEVICE_PROVISIONING_SECRET_DIR": "",
+            "EM1_PHYSICAL_TEST_PREP_ENABLED": False,
+            "EM1_PHYSICAL_TEST_TRANSMIT_ENABLED": False,
             "RATELIMIT_ENABLED": False,
         }
     )

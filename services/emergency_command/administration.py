@@ -84,7 +84,11 @@ def project_target(target):
         actions.extend(["RESOLVE", "CANCEL"])
     else:
         reasons.append("TERMINATION_PENDING")
-        if stop and stop.transmission_state in ("UNKNOWN", "REJECTED"):
+        now = utc_now()
+        if (stop and stop.transmission_state in ("UNKNOWN", "REJECTED")
+                and not any(a.acknowledged_at is None
+                            and _as_utc(a.permit_deadline) > now
+                            for a in attempts_for_command(stop))):
             actions.append("RECOVER_STOP")
     return {
         "room_id": target.room_id, "version": target.version,
@@ -206,6 +210,24 @@ def list_broadcasts(*, actor_id, limit=25, offset=0, schedule_state=None):
     items = []
     for broadcast in broadcasts:
         rows = grouped[broadcast.broadcast_id]
+        if rows and all(row.reservation_state == "RELEASED" for row in rows):
+            lifecycle_status = ("Cancelled" if all(row.final_outcome == "CANCELLED"
+                                               for row in rows) else "Resolved")
+        elif any(row.reservation_state == "UNRESOLVED" and
+                 row.administrative_intent is not None and any(
+                     command.kind == "STOP" and command.transmission_state in
+                     ("UNKNOWN", "REJECTED") for command in row.commands) for row in rows):
+            lifecycle_status = "Termination unconfirmed"
+        elif any(row.reservation_state == "UNRESOLVED" and row.administrative_intent
+                 is not None for row in rows):
+            lifecycle_status = "Termination pending"
+        elif any(any(command.kind == "ALERT" and command.transmission_state in
+                     ("UNKNOWN", "REJECTED") for command in row.commands) for row in rows):
+            lifecycle_status = "Delivery unconfirmed"
+        elif any(row.delivery_status == "ACKNOWLEDGED" for row in rows):
+            lifecycle_status = "Emergency active"
+        else:
+            lifecycle_status = "Awaiting delivery"
         items.append({
             "broadcast_id": broadcast.broadcast_id, "protocol_mode": "EM1",
             "message_text": broadcast.message_text,
@@ -215,6 +237,7 @@ def list_broadcasts(*, actor_id, limit=25, offset=0, schedule_state=None):
             "supersedes_broadcast_id": broadcast.supersedes_broadcast_id,
             "replacement_broadcast_id": successors.get(broadcast.broadcast_id),
             "target_count": len(rows),
+            "lifecycle_status": lifecycle_status,
             "delivery_counts": counts(rows, "delivery_status",
                                       ("PENDING", "DISPATCHED", "ACKNOWLEDGED", "FAILED")),
             "unresolved_count": sum(row.reservation_state == "UNRESOLVED" for row in rows),
@@ -343,7 +366,7 @@ def recover_stop(command_id, *, actor_id, reason, idempotency_key):
                 or command.transmission_state not in ("REJECTED", "UNKNOWN")):
             raise ConflictError("STOP is not eligible for recovery")
         attempts = attempts_for_command(command)
-        now = datetime.now(UTC)
+        now = utc_now()
         if any(a.acknowledged_at is None and _as_utc(a.permit_deadline) > now
                for a in attempts):
             raise ConflictError("An earlier STOP permit is still live")
