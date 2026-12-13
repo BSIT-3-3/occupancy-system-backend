@@ -31,16 +31,22 @@ def _run(work):
         return database_error_response("em1.administration", error)
 
 
-def _action(work, *fields):
+def _action(work, *fields, reason_optional=False):
     request.max_content_length = 1025
     if len(request.get_data(cache=True)) > 1024:
         return error_response("EM1 request body exceeds 1024 bytes", 413)
     request.max_content_length = 1024
     data = request.get_json(silent=True)
-    if not isinstance(data, dict) or set(data) != {"reason", *fields}:
+    if not isinstance(data, dict):
+        return error_response("Invalid operation body", 400)
+    expected = set(fields)
+    supplied = set(data)
+    valid_fields = (supplied in (expected, expected | {"reason"}) if reason_optional
+                    else supplied == expected | {"reason"})
+    if not valid_fields:
         return error_response("Invalid operation fields or missing reason", 400)
     return _run(lambda: work(
-        actor_id=int(get_jwt_identity()), reason=data["reason"],
+        actor_id=int(get_jwt_identity()), reason=data.get("reason", ""),
         idempotency_key=request.headers.get("Idempotency-Key"),
         **{field: data[field] for field in fields},
     ))
@@ -111,9 +117,8 @@ def resolve(broadcast_id, target_id):
         required: true
         schema:
           type: object
-          required: [reason]
           properties:
-            reason: {type: string, minLength: 1, maxLength: 500}
+            reason: {type: string, maxLength: 500, description: Optional administrator note}
     responses:
       200: {description: Accepted operation snapshot; termination may remain pending}
       400: {description: Invalid reason or idempotency key}
@@ -124,7 +129,8 @@ def resolve(broadcast_id, target_id):
       413: {description: Body exceeds 1024 bytes}
     """
     return _action(lambda **kwargs: terminate(
-        broadcast_id, target_id=target_id, intent="RESOLVE", **kwargs))
+        broadcast_id, target_id=target_id, intent="RESOLVE", **kwargs),
+        reason_optional=True)
 
 
 @em1_admin_bp.post("/broadcasts/<int:broadcast_id>/resolve-all")
@@ -142,9 +148,8 @@ def resolve_all(broadcast_id):
         required: true
         schema:
           type: object
-          required: [reason]
           properties:
-            reason: {type: string, minLength: 1, maxLength: 500}
+            reason: {type: string, maxLength: 500, description: Optional administrator note}
     responses:
       200: {description: Accepted operation snapshot; termination may remain pending}
       400: {description: Invalid reason or idempotency key}
@@ -154,7 +159,8 @@ def resolve_all(broadcast_id):
       409: {description: Conflicting intent, request key or recovery state}
       413: {description: Body exceeds 1024 bytes}
     """
-    return _action(lambda **kwargs: terminate(broadcast_id, intent="RESOLVE", **kwargs))
+    return _action(lambda **kwargs: terminate(broadcast_id, intent="RESOLVE", **kwargs),
+                   reason_optional=True)
 
 
 @em1_admin_bp.post("/broadcasts/<int:broadcast_id>/targets/<int:target_id>/cancel")
@@ -173,9 +179,8 @@ def cancel(broadcast_id, target_id):
         required: true
         schema:
           type: object
-          required: [reason]
           properties:
-            reason: {type: string, minLength: 1, maxLength: 500}
+            reason: {type: string, maxLength: 500, description: Optional administrator note}
     responses:
       200: {description: Accepted operation snapshot; termination may remain pending}
       400: {description: Invalid reason or idempotency key}
@@ -186,7 +191,8 @@ def cancel(broadcast_id, target_id):
       413: {description: Body exceeds 1024 bytes}
     """
     return _action(lambda **kwargs: terminate(
-        broadcast_id, target_id=target_id, intent="CANCEL", **kwargs))
+        broadcast_id, target_id=target_id, intent="CANCEL", **kwargs),
+        reason_optional=True)
 
 
 @em1_admin_bp.post("/commands/<int:command_id>/recover")

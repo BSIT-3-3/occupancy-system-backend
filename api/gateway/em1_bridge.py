@@ -139,6 +139,9 @@ class EmergencyBridge:
         self.stop_event = threading.Event()
         self.status_queue = queue.Queue(maxsize=32)
         self.response_queue = queue.Queue(maxsize=64)
+        self.device_response_queues = {
+            device_id: queue.Queue(maxsize=16) for device_id in self.devices
+        }
         self.write_queue = queue.PriorityQueue(maxsize=16)
         self.counter = itertools.count()
         self.lock = threading.RLock()
@@ -160,6 +163,9 @@ class EmergencyBridge:
                  ("status", self._status_loop)]
         if self.em1_enabled:
             tasks.append(("responses", self._response_loop))
+            tasks.extend((f"response-{device_id}",
+                          lambda d=device_id, q=work_queue: self._device_response_loop(d, q))
+                         for device_id, work_queue in self.device_response_queues.items())
             tasks.extend((f"poll-{device.device_id}",
                           lambda d=device: self._poll_loop(d)) for device in self.devices.values())
         for name, work in tasks:
@@ -187,14 +193,22 @@ class EmergencyBridge:
             self.by_address = {device.radio_address: device for device in devices}
             for device_id in removals:
                 self.poll_generation[device_id] = self.poll_generation.get(device_id, 0) + 1
+                self.device_response_queues.pop(device_id, None)
             for device in additions:
                 self.poll_locks[device.device_id] = threading.Lock()
                 self.poll_generation[device.device_id] = self.poll_generation.get(device.device_id, 0) + 1
+                self.device_response_queues[device.device_id] = queue.Queue(maxsize=16)
             for device_id in list(self.claims):
                 if device_id not in new_devices:
                     del self.claims[device_id]
             if self.threads and not self.stop_event.is_set() and self.em1_enabled:
                 for device in additions:
+                    response_queue = self.device_response_queues[device.device_id]
+                    thread = threading.Thread(target=self._device_response_loop,
+                        args=(device.device_id, response_queue),
+                        name=f"em1-bridge-response-{device.device_id}", daemon=True)
+                    self.threads.append(thread)
+                    thread.start()
                     thread = threading.Thread(target=self._poll_loop,
                         args=(device,), name=f"em1-bridge-poll-{device.device_id}", daemon=True)
                     self.threads.append(thread)
@@ -408,19 +422,53 @@ class EmergencyBridge:
                 break
 
     def _response_loop(self):
+        """Route serial responses promptly; HTTP forwarding stays device-scoped."""
         while not self.stop_event.is_set():
             try:
                 envelope = self.response_queue.get(timeout=0.1)
             except queue.Empty:
                 continue
+            if envelope.kind in ("TX_DONE", "TX_ERROR"):
+                with self.lock:
+                    attempt = self.reports.get(envelope.command_id)
+                    device_id = attempt.device_id if attempt is not None else None
+                if device_id is None:
+                    self._forward_tx(envelope)
+                    continue
+            else:
+                try:
+                    frame, _ = parse_unverified_frame(envelope.frame)
+                except FrameError:
+                    continue
+                with self.lock:
+                    device = self.by_address.get(frame.radio_address)
+                    device_id = device.device_id if device is not None else None
+            with self.lock:
+                work_queue = self.device_response_queues.get(device_id)
+            if work_queue is not None:
+                try:
+                    work_queue.put_nowait(envelope)
+                except queue.Full:
+                    _logger.warning("EM1 response queue full device=%s", device_id)
+
+    def _device_response_loop(self, device_id, work_queue):
+        while not self.stop_event.is_set():
+            with self.lock:
+                if self.device_response_queues.get(device_id) is not work_queue:
+                    return
+            try:
+                envelope = work_queue.get(timeout=0.1)
+            except queue.Empty:
+                continue
             try:
                 delivered = self._forward(envelope)
             except Exception as error:  # noqa: BLE001 -- isolate serial reader from response bugs
-                _logger.warning("EM1 response forwarding failed: %s", type(error).__name__)
+                _logger.warning("EM1 response forwarding failed device=%s error=%s",
+                                device_id, type(error).__name__)
                 delivered = False
             if not delivered and not self.stop_event.wait(1):
                 try:
-                    self.response_queue.put_nowait(envelope)
+                    work_queue.put_nowait(envelope)
                 except queue.Full:
                     pass
 

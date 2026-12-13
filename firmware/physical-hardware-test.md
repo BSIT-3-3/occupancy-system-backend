@@ -42,6 +42,13 @@ requires verified STOP before releasing the reservation.
 6. Transfer the private manifest over an authenticated channel such as `scp`
    into a private folder on the Gateway laptop. It contains the HTTP key.
    Keep it out of Git, chat, email, and shared directories.
+   For multiple nodes, place their `physical-gateway-DEVICE-ID.json` manifests
+   in the same private folder. The Gateway process loads one to five manifests,
+   rejects duplicate device, room, radio address, enrollment, or HTTP key
+   mappings, and requires every manifest to match the same backend identity.
+   Restrict the folder to the Gateway user (`chmod 700` for the folder and
+   `chmod 600` for each manifest on Linux). No source edit is needed when a
+   provisioned node is added.
 
 ## Verify and activate on the second laptop
 
@@ -71,6 +78,16 @@ requires verified STOP before releasing the reservation.
    and physical-button assistance in the desktop. The Gateway uses the existing
    Bridge status handler and device HTTP authentication.
 
+For two to five activated Room Nodes on one Arduino Gateway, use one Python
+process and one USB port. In the commands above, replace `--manifest
+PRIVATE-MANIFEST-PATH` with `--manifest-dir PRIVATE-MANIFEST-DIRECTORY` for
+both HTTP verification and `--run`. The directory is scanned for
+`physical-gateway-*.json`; leave old or inactive enrollments outside it. Each
+node has its own HTTP credential, room mapping, heartbeat, occupancy, and
+assistance state. The Bridge polls EM1 commands per device and serializes all
+outgoing frames through the shared serial port. A slow telemetry request for
+one room does not block another room's STATUS processing.
+
 ## Controlled emergency downlink
 
 Physical publication and downlink remain disabled by default. Only after
@@ -86,6 +103,18 @@ line after testing. Its source default remains 0. Start:
 
 `python -m tools.physical_gateway --manifest PRIVATE-MANIFEST-PATH --port COM5 --run --controlled-em1-test`
 
+For the Linux Gateway laptop, put the existing DEV009 and DEV010 manifests in
+the same private directory as `physical-gateway-DEV009.json` and
+`physical-gateway-DEV010.json`. With that directory at
+`$HOME/.config/occupancy-gateway/manifests`, the command is:
+
+`python -m tools.physical_gateway --manifest-dir "$HOME/.config/occupancy-gateway/manifests" --port /dev/ttyUSB0 --run --controlled-em1-test`
+
+Use the actual Gateway USB port if it is not `/dev/ttyUSB0`. Keep the existing
+SSH tunnel and the backend, Gateway host, and firmware transmission gates in
+place. Status-only operation omits `--controlled-em1-test` and works with
+firmware `TX_DISABLED`.
+
 The tool requires backend test mode, Gateway host setting, and firmware
 `TX_READY` readiness. The backend retains EM1 eligibility, reservations,
 signed frames, claims, automatic ACK, and verified STOP. In Emergency Control,
@@ -97,3 +126,11 @@ unresolved and use administrator recovery.
 This is a controlled hardware experiment, not operational deployment. The
 2-second poll, 30-second lease, 4-second ACK timeout, three attempts, alarm
 timing, radio loss, and power-loss behavior still need physical validation.
+Every node currently sends periodic STATUS at a seven-second interval. Nodes
+booted simultaneously can collide on the shared LoRa channel; CRC rejects
+corrupted packets, but there is no proven collision avoidance or radio retry
+for STATUS. Stagger node power-on for controlled testing and watch each
+device's heartbeat. EM1 challenges and commands use the Bridge's single
+serialized transmitter, while independently scheduled nodes may still
+occasionally overlap on the air. Radio timing with five nodes requires a
+separate physical validation before operational deployment.

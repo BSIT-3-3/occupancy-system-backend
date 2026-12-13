@@ -20,11 +20,13 @@ from database.models.emergency_broadcast import (
     EmergencyCommand,
     EmergencyCommandAttempt,
 )
+from services.emergency_command.publication import publish_em1
 from services.emergency_protocol.constants import AckResult, Opcode
 from services.emergency_protocol.frames import (
     Frame,
     decode_authenticated_frame,
     encode_authenticated_frame,
+    parse_unverified_frame,
 )
 from services.emergency_protocol.serial import (
     encode_frame_envelope,
@@ -216,6 +218,230 @@ def test_bridge_alert_stop_reports_and_ack_flow(setup_em1):
         runtime.stop()
     assert transport.closed
     assert all(not thread.is_alive() for thread in threads)
+
+
+def test_two_physical_routes_share_serial_and_keep_acks_independent(setup_em1):
+    app, client, clock, provider, first = setup_em1
+    enrich(app, first)
+    with app.app_context():
+        second_broadcast = publish_em1(
+            message_text="Second room", target_room_ids=[first["room_ids"][1]],
+            actor_id=app.config["TEST_ADMIN_ID"], idempotency_key="gateway-test-2",
+            key_provider=provider)
+        second_target = second_broadcast.targets[0]
+        second = {"broadcast_id": second_broadcast.broadcast_id,
+                  "target_id": second_target.target_id,
+                  "alert_id": second_target.commands[0].command_id}
+    transport, api = FakeDuplex(), LocalApi(app)
+    runtime = EmergencyBridge(
+        transport=transport,
+        devices=[BridgeDevice(f"EM-GW-{number}", f"http-key-{number}", number)
+                 for number in (1, 2)],
+        api=GatewayHttpClient("http://example.test", request=api.request),
+        status_handler=lambda _message: None,
+        em1_enabled=True, poll_seconds=30, poll_jitter=0, clock=clock,
+        bridge_id="two-node-bridge")
+
+    def answer_requests(expected, *, nonce=b"node0001"):
+        requests_by_node = {}
+        for _ in expected:
+            request = transport.take()
+            parsed, _ = parse_unverified_frame(request.frame)
+            number = parsed.radio_address
+            requests_by_node[number] = parsed.command_id
+            challenge = encode_authenticated_frame(
+                Frame(opcode=Opcode.CHALLENGE, key_id=1, radio_address=number,
+                      command_id=parsed.command_id, freshness_token=nonce,
+                      payload=parsed.freshness_token),
+                device_id=f"EM-GW-{number}", expected_radio_address=number,
+                key_provider=RadioKeys())
+            transport.inject(encode_frame_envelope("RX", challenge))
+        assert set(requests_by_node) == set(expected)
+        commands = {}
+        for _ in expected:
+            try:
+                command = transport.take()
+            except queue.Empty:
+                pytest.fail(f"Missing signed command; routes={requests_by_node} "
+                            f"calls={api.completed} claims={runtime.claims}")
+            parsed, _ = parse_unverified_frame(command.frame)
+            number = parsed.radio_address
+            authenticated = decode_authenticated_frame(
+                command.frame, device_id=f"EM-GW-{number}",
+                expected_radio_address=number, key_provider=RadioKeys())
+            assert authenticated.command_id == requests_by_node[number]
+            commands[number] = command.frame
+        return commands
+
+    def acknowledge(commands, result):
+        for number, raw in commands.items():
+            parsed, _ = parse_unverified_frame(raw)
+            ack = encode_authenticated_frame(
+                Frame(opcode=Opcode.ACK, key_id=1, radio_address=number,
+                      command_id=parsed.command_id,
+                      freshness_token=parsed.freshness_token,
+                      payload=bytes((result,))),
+                device_id=f"EM-GW-{number}", expected_radio_address=number,
+                key_provider=RadioKeys())
+            transport.inject(encode_frame_envelope("RX", ack))
+
+    runtime.start()
+    try:
+        alerts = answer_requests({1, 2})
+        assert {number: parse_unverified_frame(raw)[0].opcode
+                for number, raw in alerts.items()} == {1: Opcode.ALERT, 2: Opcode.ALERT}
+        acknowledge(alerts, AckResult.ACTIVATED)
+        _wait_for(lambda: sum(path.endswith("/emergency-command-acks")
+                              for _, path in api.completed) >= 2)
+        assert _database_state(app, EmergencyCommand, first["alert_id"],
+                               "transmission_state") == "ACK_ACTIVATED"
+        assert _database_state(app, EmergencyCommand, second["alert_id"],
+                               "transmission_state") == "ACK_ACTIVATED"
+        assert action(client, f"/api/admin/em1/broadcasts/{first['broadcast_id']}/resolve-all",
+                      key="resolve-first").status_code == 200
+        assert action(client, admin_path(second, "cancel"),
+                      key="cancel-second").status_code == 200
+        assert runtime.poll_once("EM-GW-1")
+        assert runtime.poll_once("EM-GW-2")
+        stops = answer_requests({1, 2}, nonce=b"stop0001")
+        assert all(parse_unverified_frame(raw)[0].opcode is Opcode.STOP
+                   for raw in stops.values())
+        acknowledge(stops, AckResult.STOPPED)
+        _wait_for(lambda: sum(path.endswith("/emergency-command-acks")
+                              for _, path in api.completed) >= 4)
+        assert _database_state(app, EmergencyBroadcastTarget, first["target_id"],
+                               "reservation_state") == "RELEASED"
+        assert _database_state(app, EmergencyBroadcastTarget, second["target_id"],
+                               "reservation_state") == "RELEASED"
+        assert transport.max_writers == 1
+        assert any("/EM-GW-1/" in path for _, path in api.calls)
+        assert any("/EM-GW-2/" in path for _, path in api.calls)
+    finally:
+        runtime.stop()
+
+
+def test_unresponsive_node_does_not_block_other_node_delivery(setup_em1):
+    app, _, clock, provider, first = setup_em1
+    with app.app_context():
+        second = publish_em1(
+            message_text="Second room", target_room_ids=[first["room_ids"][1]],
+            actor_id=app.config["TEST_ADMIN_ID"], idempotency_key="gateway-offline-2",
+            key_provider=provider)
+        second_alert_id = second.targets[0].commands[0].command_id
+    transport, api = FakeDuplex(), LocalApi(app)
+    runtime = EmergencyBridge(
+        transport=transport,
+        devices=[BridgeDevice(f"EM-GW-{number}", f"http-key-{number}", number)
+                 for number in (1, 2)],
+        api=GatewayHttpClient("http://example.test", request=api.request),
+        status_handler=lambda _message: None,
+        em1_enabled=True, poll_seconds=30, poll_jitter=0, clock=clock,
+        bridge_id="offline-node-bridge")
+    runtime.start()
+    try:
+        requests = {}
+        for _ in range(2):
+            request = transport.take()
+            parsed, _ = parse_unverified_frame(request.frame)
+            requests[parsed.radio_address] = parsed
+        assert set(requests) == {1, 2}
+        # Node 1 never answers its radio challenge. Node 2 still gets a permit.
+        request = requests[2]
+        challenge = encode_authenticated_frame(
+            Frame(opcode=Opcode.CHALLENGE, key_id=1, radio_address=2,
+                  command_id=request.command_id, freshness_token=b"node0002",
+                  payload=request.freshness_token),
+            device_id="EM-GW-2", expected_radio_address=2, key_provider=RadioKeys())
+        transport.inject(encode_frame_envelope("RX", challenge))
+        command = transport.take()
+        signed = decode_authenticated_frame(command.frame, device_id="EM-GW-2",
+            expected_radio_address=2, key_provider=RadioKeys())
+        assert signed.opcode is Opcode.ALERT
+        ack = encode_authenticated_frame(
+            Frame(opcode=Opcode.ACK, key_id=1, radio_address=2,
+                  command_id=signed.command_id, freshness_token=signed.freshness_token,
+                  payload=bytes((AckResult.ACTIVATED,))),
+            device_id="EM-GW-2", expected_radio_address=2, key_provider=RadioKeys())
+        transport.inject(encode_frame_envelope("RX", ack))
+        _wait_for(lambda: any(path.endswith("/emergency-command-acks")
+                              for _, path in api.completed))
+        assert _database_state(app, EmergencyCommand, second_alert_id,
+                               "transmission_state") == "ACK_ACTIVATED"
+        assert _database_state(app, EmergencyCommand, first["alert_id"],
+                               "transmission_state") != "ACK_ACTIVATED"
+        assert any("/EM-GW-2/" in path for _, path in api.completed)
+    finally:
+        runtime.stop()
+
+
+def test_five_devices_have_independent_pollers_on_one_transport():
+    class EmptyApi:
+        def __init__(self):
+            self.calls = queue.Queue()
+
+        def call(self, device, method, suffix, *, body=None):
+            self.calls.put((device.device_id, method, suffix))
+            return 200, {"items": []}
+
+    transport, api = FakeDuplex(), EmptyApi()
+    runtime = EmergencyBridge(
+        transport=transport,
+        devices=[BridgeDevice(f"NODE-{number}", f"http-{number}", number)
+                 for number in range(1, 6)],
+        api=api, status_handler=lambda _message: None,
+        em1_enabled=True, poll_seconds=30, poll_jitter=0)
+    runtime.start()
+    try:
+        assert {api.calls.get(timeout=2)[0] for _ in range(5)} == {
+            f"NODE-{number}" for number in range(1, 6)}
+        assert len([thread for thread in runtime.threads
+                    if thread.name.startswith("em1-bridge-poll-")]) == 5
+        assert not transport.closed
+    finally:
+        runtime.stop()
+    assert transport.closed
+
+
+def test_slow_response_for_one_node_does_not_delay_another_node():
+    class EmptyApi:
+        def call(self, _device, _method, _suffix, *, body=None):
+            return 200, {"items": []}
+
+    transport = FakeDuplex()
+    runtime = EmergencyBridge(
+        transport=transport,
+        devices=[BridgeDevice(f"NODE-{number}", f"http-{number}", number)
+                 for number in (1, 2)],
+        api=EmptyApi(), status_handler=lambda _message: None,
+        em1_enabled=True, poll_seconds=30, poll_jitter=0)
+    first_started, release_first, second_finished = (
+        threading.Event(), threading.Event(), threading.Event())
+
+    def slow_forward(envelope):
+        frame, _ = parse_unverified_frame(envelope.frame)
+        if frame.radio_address == 1:
+            first_started.set()
+            release_first.wait(timeout=2)
+        else:
+            second_finished.set()
+        return True
+
+    runtime._forward = slow_forward
+    runtime.start()
+    try:
+        for number in (1, 2):
+            raw = encode_authenticated_frame(
+                Frame(opcode=Opcode.ACK, key_id=1, radio_address=number,
+                      command_id=number, freshness_token=b"node0001",
+                      payload=bytes((AckResult.ACTIVATED,))),
+                device_id=f"EM-GW-{number}", expected_radio_address=number,
+                key_provider=RadioKeys())
+            transport.inject(encode_frame_envelope("RX", raw))
+        assert first_started.wait(timeout=1)
+        assert second_finished.wait(timeout=1)
+    finally:
+        release_first.set()
+        runtime.stop()
 
 
 def test_signed_permit_uses_server_remaining_time_across_clock_skew(setup_em1):

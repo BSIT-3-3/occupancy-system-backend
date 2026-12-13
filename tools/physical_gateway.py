@@ -1,4 +1,4 @@
-"""Run the existing Gateway Bridge with one explicitly provisioned physical node.
+"""Run one Gateway Bridge for up to five provisioned physical Room Nodes.
 
 Run on the Gateway laptop over an authenticated SSH loopback tunnel to the
 original backend laptop. The transferred manifest holds an HTTP key only.
@@ -12,6 +12,8 @@ import hmac
 import json
 import logging
 import os
+import queue
+import threading
 import time
 from pathlib import Path
 
@@ -25,7 +27,7 @@ BASE_URL = "http://127.0.0.1:5000"
 
 
 def _load_manifest(path):
-    path = Path(path).resolve()
+    path = Path(path)
     if path.is_symlink() or not path.is_file():
         raise ValueError("Private Gateway manifest is unavailable")
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -44,6 +46,79 @@ def _load_manifest(path):
             or not isinstance(data["agent_sha256"], str)):
         raise ValueError("Invalid private Gateway manifest")
     return data
+
+
+def _load_manifests(*, manifest=None, manifest_dir=None):
+    """Load an explicit manifest or all provisioned Gateway manifests in a folder."""
+    if (manifest is None) == (manifest_dir is None):
+        raise ValueError("Select one manifest source")
+    if manifest is not None:
+        paths = [Path(manifest)]
+    else:
+        directory = Path(manifest_dir)
+        if directory.is_symlink() or not directory.is_dir():
+            raise ValueError("Private Gateway manifest directory is unavailable")
+        paths = sorted(directory.glob("physical-gateway-*.json"))
+    if not 1 <= len(paths) <= 5:
+        raise ValueError("Gateway requires one to five private device manifests")
+    manifests = [_load_manifest(path) for path in paths]
+    for field in ("device_id", "room_id", "room_number", "radio_address",
+                  "enrollment_id", "http_key"):
+        values = [item[field] for item in manifests]
+        if len(set(values)) != len(values):
+            raise ValueError(f"Conflicting Gateway manifests: {field}")
+    for item in manifests[1:]:
+        if (item["database_identity"] != manifests[0]["database_identity"]
+                or item["agent_sha256"] != manifests[0]["agent_sha256"]):
+            raise ValueError("Gateway manifests are paired to different backends")
+    return manifests
+
+
+class PhysicalStatusDispatcher:
+    """Keep slow telemetry HTTP calls from one room out of other room queues."""
+
+    def __init__(self, room_numbers, handler):
+        self.handler = handler
+        self.stop_event = threading.Event()
+        self.queues = {room: queue.Queue(maxsize=16) for room in room_numbers}
+        self.threads = []
+
+    def start(self):
+        for room, work_queue in self.queues.items():
+            thread = threading.Thread(target=self._worker, args=(room, work_queue),
+                                      name=f"physical-status-{room}", daemon=True)
+            self.threads.append(thread)
+            thread.start()
+        return self
+
+    def handle(self, message):
+        parts = message.split("|", 3)
+        work_queue = self.queues.get(parts[2]) if len(parts) == 4 else None
+        if work_queue is None:
+            # The existing parser owns validation and bounded diagnostics.
+            self.handler(message)
+            return
+        try:
+            work_queue.put_nowait(message)
+        except queue.Full:
+            logging.getLogger(__name__).warning("STATUS queue full for room=%s", parts[2])
+
+    def _worker(self, room, work_queue):
+        while not self.stop_event.is_set():
+            try:
+                message = work_queue.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            try:
+                self.handler(message)
+            except Exception as error:  # noqa: BLE001 -- isolate per-room HTTP failures
+                logging.getLogger(__name__).warning(
+                    "STATUS forwarding failed room=%s error=%s", room, type(error).__name__)
+
+    def stop(self):
+        self.stop_event.set()
+        for thread in self.threads:
+            thread.join(timeout=16)
 
 
 def _post(session, path, body):
@@ -118,8 +193,11 @@ def _open_gateway(port, *, controlled):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", required=True, type=Path)
-    parser.add_argument("--port", help="Gateway USB serial port, e.g. COM5")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--manifest", type=Path)
+    source.add_argument("--manifest-dir", type=Path,
+                        help="Private folder containing physical-gateway-*.json files")
+    parser.add_argument("--port", help="Gateway USB serial port, e.g. /dev/ttyUSB0")
     parser.add_argument("--verify-http", action="store_true")
     parser.add_argument("--run", action="store_true")
     parser.add_argument("--controlled-em1-test", action="store_true")
@@ -128,43 +206,54 @@ def main():
         parser.error("Select --verify-http or --run")
     if args.run and not args.port:
         parser.error("--run requires --port")
-    manifest = _load_manifest(args.manifest)
-    health = _backend_health(manifest)
+    manifests = _load_manifests(manifest=args.manifest, manifest_dir=args.manifest_dir)
+    health = _backend_health(manifests[0])
     if args.controlled_em1_test and (
             not args.run or os.getenv("EM1_PHYSICAL_TEST_TRANSMIT_ENABLED") != "1"
             or health.get("physical_test_transmit_enabled") is not True):
         raise SystemExit("Controlled EM1 test requires explicit backend and Gateway host gates")
     session = _administrator_session()
     if args.verify_http:
-        _verify_http(session, manifest)
-        print("Gateway HTTP possession verified; Activate this device in Device Management.")
+        for manifest in manifests:
+            _verify_http(session, manifest)
+            print(f"Gateway HTTP possession verified: {manifest['device_id']}")
+        print("Activate verified devices in Device Management.")
         if not args.run:
             return
     if args.run:
         logging.basicConfig(level=logging.INFO,
                             format="%(levelname)s %(name)s: %(message)s")
-        _check_active(session, manifest)
+        for manifest in manifests:
+            _check_active(session, manifest)
         status_bridge.BASE_URL = BASE_URL
         status_bridge.ASSISTANCE_API_URL = BASE_URL + "/assistance-requests"
         status_bridge.OCCUPANCY_API_URL = BASE_URL + "/api/occupancy/events"
         status_bridge.HEARTBEAT_API_URL = BASE_URL + "/api/gateway/devices"
         status_bridge.DEVICES = {manifest["room_number"]: {
             "room_id": manifest["room_id"], "device_id": manifest["device_id"],
-            "device_key": manifest["http_key"]}}
-        device = BridgeDevice(manifest["device_id"], manifest["http_key"],
-                              manifest["radio_address"])
+            "device_key": manifest["http_key"]} for manifest in manifests}
+        devices = [BridgeDevice(manifest["device_id"], manifest["http_key"],
+                                manifest["radio_address"]) for manifest in manifests]
         transport = _open_gateway(args.port, controlled=args.controlled_em1_test)
-        runtime = EmergencyBridge(transport=transport, devices=[device],
-            api=GatewayHttpClient(BASE_URL), status_handler=status_bridge.process_message,
-            em1_enabled=args.controlled_em1_test,
-            physical_test_enabled=args.controlled_em1_test)
+        dispatcher = PhysicalStatusDispatcher(status_bridge.DEVICES,
+                                              status_bridge.process_message)
+        runtime = None
         try:
+            runtime = EmergencyBridge(transport=transport, devices=devices,
+                api=GatewayHttpClient(BASE_URL), status_handler=dispatcher.handle,
+                em1_enabled=args.controlled_em1_test,
+                physical_test_enabled=args.controlled_em1_test)
+            dispatcher.start()
             runtime.start()
             print("Gateway Bridge running; Ctrl+C to stop.")
             while not runtime.stop_event.wait(1):
                 pass
         finally:
-            runtime.stop()
+            if runtime is not None:
+                runtime.stop()
+            else:
+                transport.close()
+            dispatcher.stop()
 
 
 if __name__ == "__main__":

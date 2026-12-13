@@ -32,10 +32,22 @@ from .idempotency import validate_idempotency_key
 from .reservations import release_target_reservation
 from .transitions import _as_utc, attempts_for_command, can_retry, transition_command
 
+DEFAULT_TERMINATION_REASON = (
+    "System-generated: administrator confirmed emergency termination without an optional reason."
+)
+
 
 def _reason(value):
     if not isinstance(value, str) or not value.strip() or len(value) > 500:
         raise InvalidReferenceError("Reason must contain 1–500 characters")
+    return value.strip()
+
+
+def _optional_reason(value):
+    if value is None:
+        return ""
+    if not isinstance(value, str) or len(value) > 500:
+        raise InvalidReferenceError("Reason must be a string of at most 500 characters")
     return value.strip()
 
 
@@ -257,7 +269,9 @@ def terminate(broadcast_id, *, target_id=None, intent, actor_id, reason, idempot
         raise InvalidReferenceError("Correction requires an expected broadcast version")
     if intent not in ("RESOLVE", "CANCEL") or (intent == "CANCEL" and target_id is None and not correction):
         raise InvalidReferenceError("Unsupported termination operation")
-    reason, key = _reason(reason), validate_idempotency_key(idempotency_key)
+    reason = _reason(reason) if correction else _optional_reason(reason)
+    recorded_reason = reason or DEFAULT_TERMINATION_REASON
+    key = validate_idempotency_key(idempotency_key)
     scope = "RESOLVE_ALL" if target_id is None else intent + "_TARGET"
     if correction:
         scope = "CANCEL_BROADCAST"
@@ -309,7 +323,8 @@ def terminate(broadcast_id, *, target_id=None, intent, actor_id, reason, idempot
                 if acknowledgment is None:
                     db.session.add(EmergencyAcknowledgment(
                         target_id=target.target_id, method="ADMIN",
-                        administrator_id=actor_id, administrator_at=now, reason=reason,
+                        administrator_id=actor_id, administrator_at=now,
+                        reason=recorded_reason,
                     ))
             alert = db.session.execute(select(EmergencyCommand).where(
                 EmergencyCommand.target_id == target.target_id, EmergencyCommand.kind == "ALERT",
@@ -333,7 +348,11 @@ def terminate(broadcast_id, *, target_id=None, intent, actor_id, reason, idempot
         add_log(category="AUDIT", event_type="EMERGENCY_ADMIN_TERMINATION",
             source_key=f"em1_admin:{operation.operation_id}", actor_id=str(actor_id),
             resource_type="emergency_broadcast", resource_id=str(broadcast_id),
-            details={"intent": intent, "reason": reason, "targets": results})
+            details={"intent": intent, "reason": recorded_reason,
+                     "reason_source": ("SYSTEM_GENERATED" if not reason or
+                                       reason == DEFAULT_TERMINATION_REASON
+                                       else "ADMINISTRATOR"),
+                     "targets": results})
         commit_events([lifecycle_hint(broadcast_id, "CORRECTION_PREPARED" if correction else intent,
                                       changed)] if changed or correction else [])
         return result
