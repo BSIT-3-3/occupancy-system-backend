@@ -14,6 +14,9 @@ const unsigned long OCCUPANCY_TIMEOUT = 30000UL;
 const unsigned long STATUS_INTERVAL = 7000UL;
 const unsigned long BUTTON_DEBOUNCE = 50UL;
 const unsigned long CHALLENGE_LIFETIME = 2000UL;
+const unsigned long BUZZER_ON_TIME = 500UL;
+const unsigned long BUZZER_PERIOD = 1000UL;
+const unsigned long BUZZER_MAX_TIME = 30000UL;
 
 LiquidCrystal_I2C lcd(0x27, 16, 2);
 
@@ -53,6 +56,9 @@ int currentConfigOffset = CONFIG_B_OFFSET;
 int currentStateOffset = STATE_B_OFFSET;
 bool provisioned = false;
 bool occupied = false, helpRequested = false;
+// A reboot restores the emergency indicators, but never restarts its audible window.
+bool buzzerCycleActive = false;
+unsigned long buzzerStartedAt = 0;
 bool lastButtonReading = HIGH, stableButtonState = HIGH;
 unsigned long lastButtonChange = 0, lastMotionTime = 0, lastStatusTime = 0, lastLcdUpdate = 0;
 char lastStatus[64] = "";
@@ -238,9 +244,19 @@ static void setRGB(bool red, bool green, bool blue) {
   digitalWrite(BLUE_PIN, blue ? HIGH : LOW);
 }
 
+static void updateBuzzer() {
+  bool sound = false;
+  if (state.activeAlert != 0 && buzzerCycleActive) {
+    unsigned long elapsed = millis() - buzzerStartedAt;
+    if (elapsed >= BUZZER_MAX_TIME) buzzerCycleActive = false;
+    else sound = elapsed % BUZZER_PERIOD < BUZZER_ON_TIME;
+  }
+  digitalWrite(BUZZER_PIN, sound ? HIGH : LOW);
+}
+
 static void updateOutputs() {
   bool alarm = state.activeAlert != 0;
-  digitalWrite(BUZZER_PIN, alarm ? HIGH : LOW);
+  updateBuzzer();
   if (alarm) setRGB(true, false, false);
   else if (helpRequested) setRGB(false, false, true);
   else if (occupied) setRGB(true, false, false);
@@ -317,6 +333,8 @@ static void handleRadio() {
       else {
         state.activeAlert = commandId;
         if (!saveState()) { provisioned = false; return; }
+        buzzerStartedAt = millis();
+        buzzerCycleActive = true;
         result = 1; updateOutputs(); updateLCD(true); sendStatus(true);
       }
     }
@@ -325,7 +343,11 @@ static void handleRadio() {
     if (original != 0 && original <= INT64_MAX) {
       if (original > state.stoppedThrough || state.activeAlert == original) {
         if (original > state.stoppedThrough) state.stoppedThrough = original;
-        if (state.activeAlert == original) state.activeAlert = 0;
+        if (state.activeAlert == original) {
+          state.activeAlert = 0;
+          buzzerCycleActive = false;
+          digitalWrite(BUZZER_PIN, LOW);
+        }
         if (!saveState()) { provisioned = false; return; }
         updateOutputs(); updateLCD(true); sendStatus(true);
       }
@@ -485,5 +507,6 @@ void loop() {
   handleUsb();
   if (!provisioned) return;
   handlePIR(); handleButton(); handleRadio();
+  updateBuzzer();
   updateLCD(); sendStatus();
 }
