@@ -57,3 +57,27 @@ def test_usb_identity_includes_room_and_never_returns_keys():
     assert _query(Node()) == {"device_id": "TEST-NODE", "room_number": "101",
                                "address": 327, "generation": 2,
                                "key_ids": [4, 5], "state": "IDLE"}
+
+
+def test_usb_identity_distinguishes_missing_and_old_firmware():
+    class Node:
+        def __init__(self, reply):
+            self.reply = reply
+            self.writes = 0
+
+        def reset_input_buffer(self):
+            pass
+
+        def write(self, payload):
+            assert payload == b"EM1Q"
+            self.writes += 1
+
+        def readline(self):
+            return self.reply
+
+    silent = Node(b"")
+    with pytest.raises(RuntimeError, match="No EM1Q reply"):
+        _query(silent)
+    assert silent.writes == 2
+    with pytest.raises(RuntimeError, match="format is incompatible"):
+        _query(Node(b"EM1Q|DEV009|1|1|1,0|IDLE\n"))

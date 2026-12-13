@@ -1,4 +1,6 @@
+import logging
 import os
+import time
 
 import requests
 from dotenv import load_dotenv
@@ -20,6 +22,17 @@ DEVICES = {}
 # Track successfully submitted statuses per room
 last_assistance_status = {}
 last_occupancy_status = {}
+_last_rejection = float("-inf")
+
+
+def _reject_status(reason, message):
+    global _last_rejection
+    now = time.monotonic()
+    if now - _last_rejection >= 10:
+        _last_rejection = now
+        logging.getLogger(__name__).warning(
+            "Rejected STATUS: reason=%s chars=%d fields=%d",
+            reason, len(message), message.count("|") + 1)
 
 
 # =====================================
@@ -138,13 +151,13 @@ def send_heartbeat(device_id, device_key):
 
 def process_message(message):
 
-    if not message.startswith("RX|"):
+    if not isinstance(message, str) or not message.startswith("RX|STATUS|"):
         return
-
+    message = message.rstrip("\r\n")
     parts = message.split("|")
 
     if len(parts) != 6:
-        print("Invalid message format")
+        _reject_status("field_count", message)
         return
 
     _prefix, event_type, room_number, occupancy, assistance, emergency = parts
@@ -157,7 +170,7 @@ def process_message(message):
         or assistance not in ("REQUESTED", "NONE")
         or emergency not in ("0", "1")
     ):
-        print("Invalid status values")
+        _reject_status("invalid_values", message)
         return
 
     device = DEVICES.get(room_number)

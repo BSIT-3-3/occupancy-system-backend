@@ -10,6 +10,22 @@ from database.models.room_device import RoomDevice
 from services.security.device_auth import hash_device_key
 
 
+def test_status_parser_ignores_other_envelopes_and_bounds_diagnostics(monkeypatch, caplog):
+    from api.gateway import bridge
+    monkeypatch.setattr(bridge, "_last_rejection", float("-inf"))
+    calls = []
+    monkeypatch.setattr(bridge.requests, "post", lambda *a, **k: calls.append(a))
+    bridge.process_message("RX|EM1|private-frame")
+    bridge.process_message("HELLO|EM1|TX_DISABLED")
+    assert not caplog.records
+    for _ in range(10):
+        bridge.process_message("RX|STATUS|private-fragment")
+    assert len(caplog.records) == 1
+    assert "private-fragment" not in caplog.text
+    assert "fields=3" in caplog.text
+    assert not calls
+
+
 def test_gateway_message_is_idempotent_and_updates_dashboard(
     app, client, occupancy_data
 ):

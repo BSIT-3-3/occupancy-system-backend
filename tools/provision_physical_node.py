@@ -75,13 +75,29 @@ def _post(session, path, *, body, headers=None):
 
 def _query(node):
     node.reset_input_buffer()
-    node.write(b"EM1Q")
-    line = node.readline().decode("ascii", errors="strict").strip()
+    line = b""
+    for _ in range(2):
+        node.write(b"EM1Q")
+        line = node.readline().strip()
+        if line:
+            break
+    if not line:
+        raise RuntimeError(
+            "No EM1Q reply at 9600 baud. Upload the current Room Node sketch "
+            "and close other serial programs before retrying the same enrollment"
+        )
+    try:
+        line = line.decode("ascii", errors="strict")
+    except UnicodeError as error:
+        raise RuntimeError("Room Node USB reply is not ASCII at 9600 baud") from error
     if line == "EM1Q|UNPROVISIONED":
         return None
     parts = line.split("|")
     if len(parts) != 7 or parts[0] != "EM1Q" or parts[6] not in ("IDLE", "ACTIVE"):
-        raise RuntimeError("Room Node did not return a valid USB identity")
+        raise RuntimeError(
+            "Room Node USB identity format is incompatible. Upload the current "
+            "Room Node sketch before retrying the same enrollment"
+        )
     key_ids = [int(item) for item in parts[5].split(",")]
     if len(key_ids) != 2:
         raise RuntimeError("Room Node key-version response is invalid")
