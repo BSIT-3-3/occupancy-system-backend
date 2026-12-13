@@ -551,3 +551,4 @@ def delete_device(device_id):
 
 # Keep provisioning routes under the established Device Management blueprint.
 from api.device_management import provisioning_routes  # noqa: F401
+from api.device_management import physical_onboarding_routes  # noqa: F401

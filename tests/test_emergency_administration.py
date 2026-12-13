@@ -1,9 +1,11 @@
 """Administrator termination and recovery contract regression tests."""
+import base64
 import io
 import json
 
 import pytest
 from test_emergency_gateway_em1 import (
+    RadioKeys,
     authorize,
     claim,
     headers,
@@ -18,9 +20,16 @@ from database.models.activity_log import ActivityLog
 from database.models.emergency_broadcast import (
     EmergencyAcknowledgment,
     EmergencyCommand,
+    EmergencyOperation,
 )
 from services.emergency_command.administration import DEFAULT_TERMINATION_REASON
-from services.emergency_protocol.constants import AckResult
+from services.emergency_command.publication import publish_em1
+from services.emergency_protocol.constants import AckResult, Opcode
+from services.emergency_protocol.frames import (
+    Frame,
+    decode_authenticated_frame,
+    encode_authenticated_frame,
+)
 
 
 def admin_path(ids, action):
@@ -54,7 +63,7 @@ def test_resolve_never_permitted_is_atomic_idempotent_and_authenticated(setup_em
     assert read.json["targets"][0]["status"] == "FINALIZED"
 
 
-@pytest.mark.parametrize("operation", ["resolve", "resolve-all", "cancel"])
+@pytest.mark.parametrize("operation", ["resolve", "resolve-all", "cancel", "cancel-all"])
 @pytest.mark.parametrize("body,expected_reason", [
     ({}, ""),
     ({"reason": ""}, ""),
@@ -64,14 +73,14 @@ def test_resolve_never_permitted_is_atomic_idempotent_and_authenticated(setup_em
 def test_termination_reason_is_optional_and_audited(setup_em1, operation, body, expected_reason):
     app, client, _, _, ids = setup_em1
     enrich(app, ids)
-    url = (f"/api/admin/em1/broadcasts/{ids['broadcast_id']}/resolve-all"
-           if operation == "resolve-all" else admin_path(ids, operation))
+    url = (f"/api/admin/em1/broadcasts/{ids['broadcast_id']}/{operation}"
+           if operation.endswith("-all") else admin_path(ids, operation))
     response = client.post(url, json=body, headers={"Idempotency-Key": "optional-reason"})
     assert response.status_code == 200, response.json
     target = response.json["targets"][0]
     assert target["status"] == "FINALIZED"
     assert target["termination_evidence"] == "NEVER_PERMITTED"
-    assert target["intent"] == ("CANCEL" if operation == "cancel" else "RESOLVE")
+    assert target["intent"] == ("CANCEL" if operation.startswith("cancel") else "RESOLVE")
     assert client.post(url, json=body,
                        headers={"Idempotency-Key": "optional-reason"}).json == response.json
     with app.app_context():
@@ -80,18 +89,18 @@ def test_termination_reason_is_optional_and_audited(setup_em1, operation, body, 
         assert log.details["reason"] == (expected_reason or DEFAULT_TERMINATION_REASON)
         assert log.details["reason_source"] == (
             "ADMINISTRATOR" if expected_reason else "SYSTEM_GENERATED")
-        if operation != "cancel":
+        if not operation.startswith("cancel"):
             acknowledgment = db.session.query(EmergencyAcknowledgment).filter_by(
                 method="ADMIN").one()
             assert acknowledgment.reason == (expected_reason or DEFAULT_TERMINATION_REASON)
 
 
-@pytest.mark.parametrize("operation", ["resolve", "resolve-all", "cancel"])
+@pytest.mark.parametrize("operation", ["resolve", "resolve-all", "cancel", "cancel-all"])
 def test_desktop_generated_termination_reason_is_audited_as_system_generated(setup_em1, operation):
     app, client, _, _, ids = setup_em1
     enrich(app, ids)
-    url = (f"/api/admin/em1/broadcasts/{ids['broadcast_id']}/resolve-all"
-           if operation == "resolve-all" else admin_path(ids, operation))
+    url = (f"/api/admin/em1/broadcasts/{ids['broadcast_id']}/{operation}"
+           if operation.endswith("-all") else admin_path(ids, operation))
     response = action(client, url, reason=DEFAULT_TERMINATION_REASON)
     assert response.status_code == 200, response.json
     with app.app_context():
@@ -260,6 +269,138 @@ def test_bulk_results_preserve_final_targets_and_cancel_outcome(setup_em1):
     assert result.status_code == 200
     assert {t["final_outcome"] for t in result.json["targets"]} == {"CANCELLED", "RESOLVED"}
     assert all(t["status"] == "FINALIZED" for t in result.json["targets"])
+    history = client.get("/api/admin/em1/broadcasts").json["items"]
+    assert next(item for item in history if item["broadcast_id"] == broadcast_id)[
+        "lifecycle_status"] == "Completed"
+
+
+def _permit_for_device(client, command_id, number, token, *, generation=0):
+    response = claim(client, command_id, number=number,
+                     expected_generation=generation,
+                     request_id=f"multi-{number}-{command_id}-{generation}")
+    assert response.status_code == 200, response.json
+    claimed = response.json
+    request_frame = decode_authenticated_frame(
+        base64.b64decode(claimed["challenge_request_frame_b64"]),
+        device_id=f"EM-GW-{number}", expected_radio_address=number,
+        key_provider=RadioKeys())
+    challenge = encode_authenticated_frame(
+        Frame(opcode=Opcode.CHALLENGE, key_id=1, radio_address=number,
+              command_id=command_id, freshness_token=token,
+              payload=request_frame.freshness_token),
+        device_id=f"EM-GW-{number}", expected_radio_address=number,
+        key_provider=RadioKeys())
+    response = client.post(path(f"EM-GW-{number}",
+        f"emergency-commands/{command_id}/authorize-send"),
+        json={"claim_token": claimed["claim_token"],
+              "claim_generation": claimed["claim_generation"],
+              "challenge_frame_b64": base64.b64encode(challenge).decode("ascii")},
+        headers=headers(number))
+    assert response.status_code == 200, response.json
+    return response.json
+
+
+def _ack_for_device(client, permit, number, result):
+    command = decode_authenticated_frame(
+        base64.b64decode(permit["command_frame_b64"]),
+        device_id=f"EM-GW-{number}", expected_radio_address=number,
+        key_provider=RadioKeys())
+    frame = encode_authenticated_frame(
+        Frame(opcode=Opcode.ACK, key_id=1, radio_address=number,
+              command_id=command.command_id,
+              freshness_token=command.freshness_token,
+              payload=bytes((result,))),
+        device_id=f"EM-GW-{number}", expected_radio_address=number,
+        key_provider=RadioKeys())
+    return client.post(path(f"EM-GW-{number}", "emergency-command-acks"),
+        json={"frame_b64": base64.b64encode(frame).decode("ascii")},
+        headers=headers(number))
+
+
+def test_cancel_all_two_targets_preserves_independent_stop_evidence(setup_em1):
+    app, client, clock, provider, initial = setup_em1
+    enrich(app, initial)
+    assert action(client, admin_path(initial, "cancel"), key="clear-initial").status_code == 200
+    with app.app_context():
+        broadcast = publish_em1(
+            message_text="Two rooms", target_room_ids=initial["room_ids"],
+            actor_id=app.config["TEST_ADMIN_ID"], idempotency_key="multi-cancel",
+            key_provider=provider)
+        broadcast_id = broadcast.broadcast_id
+        targets = {target.recipient_device_id: target.target_id for target in broadcast.targets}
+        alerts = {target.recipient_device_id: next(
+            command.command_id for command in target.commands if command.kind == "ALERT")
+            for target in broadcast.targets}
+    assert "CANCEL_ALL" in client.get(
+        f"/api/admin/em1/broadcasts/{broadcast_id}").json["available_actions"]
+    _permit_for_device(client, alerts["EM-GW-1"], 1, b"node0001")
+    _permit_for_device(client, alerts["EM-GW-2"], 2, b"node0002")
+    selected = action(client,
+        f"/api/admin/em1/broadcasts/{broadcast_id}/targets/{targets['EM-GW-1']}/cancel",
+        key="selected-cancel", reason="")
+    assert selected.status_code == 200, selected.json
+    detail = client.get(f"/api/admin/em1/broadcasts/{broadcast_id}").json
+    by_device = {target["device_id"]: target for target in detail["targets"]}
+    assert by_device["EM-GW-1"]["intent"] == "CANCEL"
+    assert by_device["EM-GW-2"]["intent"] is None
+    url = f"/api/admin/em1/broadcasts/{broadcast_id}/cancel-all"
+    assert app.test_client().post(url, json={"reason": ""}).status_code == 401
+    result = action(client, url, key="all-cancel", reason="   ")
+    assert result.status_code == 200, result.json
+    assert action(client, url, key="all-cancel", reason="   ").json == result.json
+    assert action(client, url, key="all-cancel", reason="changed").status_code == 409
+    assert all(target["intent"] == "CANCEL" and target["status"] == "PENDING"
+               for target in result.json["targets"])
+    stop_ids = {target["device_id"]: next(command["command_id"]
+                for command in target["commands"] if command["kind"] == "STOP")
+                for target in result.json["targets"]}
+    assert len(set(stop_ids.values())) == 2
+    conflicting = action(client, f"/api/admin/em1/broadcasts/{broadcast_id}/resolve-all",
+                         key="conflicting-bulk")
+    assert conflicting.status_code == 200
+    assert all(target["status"] == "CONFLICT" for target in conflicting.json["targets"])
+    with app.app_context():
+        assert db.session.query(EmergencyOperation).filter_by(
+            scope="CANCEL_ALL", broadcast_id=broadcast_id).count() == 1
+        assert db.session.query(EmergencyCommand).filter(
+            EmergencyCommand.command_id.in_(stop_ids.values())).count() == 2
+        assert db.session.query(EmergencyAcknowledgment).filter(
+            EmergencyAcknowledgment.target_id.in_(targets.values()),
+            EmergencyAcknowledgment.method == "ADMIN").count() == 0
+    clock.advance(5)
+    stop_one = _permit_for_device(client, stop_ids["EM-GW-1"], 1, b"stop0001")
+    stop_two = _permit_for_device(client, stop_ids["EM-GW-2"], 2, b"stop0002")
+    assert _ack_for_device(client, stop_one, 1, AckResult.STOPPED).status_code == 200
+    assert _ack_for_device(client, stop_two, 2, AckResult.REJECTED_BUSY).status_code == 200
+    detail = client.get(f"/api/admin/em1/broadcasts/{broadcast_id}").json
+    by_device = {target["device_id"]: target for target in detail["targets"]}
+    assert by_device["EM-GW-1"]["status"] == "FINALIZED"
+    assert by_device["EM-GW-1"]["final_outcome"] == "CANCELLED"
+    assert by_device["EM-GW-2"]["status"] == "PENDING"
+    assert by_device["EM-GW-2"]["reservation_state"] == "UNRESOLVED"
+    assert "RECOVER_STOP" in by_device["EM-GW-2"]["available_actions"]
+    repeated = action(client, url, key="all-cancel-again", reason="Still pending")
+    assert repeated.status_code == 200, repeated.json
+    assert next(target for target in repeated.json["targets"]
+                if target["device_id"] == "EM-GW-1")["status"] == "FINALIZED"
+    with app.app_context():
+        assert db.session.query(EmergencyCommand).filter(
+            EmergencyCommand.command_id.in_(stop_ids.values())).count() == 2
+    recovery = action(client, f"/api/admin/em1/commands/{stop_ids['EM-GW-2']}/recover",
+        key="bulk-second-recovery",
+        reason="System-generated by Emergency Control: administrator confirmed STOP recovery without an optional reason.")
+    assert recovery.status_code == 200, recovery.json
+    assert recovery.json["command_id"] == stop_ids["EM-GW-2"]
+    assert client.get(f"/api/admin/em1/broadcasts/{broadcast_id}").json[
+        "targets"][1]["reservation_state"] == "UNRESOLVED"
+    with app.app_context():
+        generation = db.session.get(EmergencyCommand, stop_ids["EM-GW-2"]).claim_generation
+    clock.advance(5)
+    retry = _permit_for_device(client, stop_ids["EM-GW-2"], 2, b"stop0003",
+                               generation=generation)
+    assert _ack_for_device(client, retry, 2, AckResult.STOPPED).status_code == 200
+    assert all(target["status"] == "FINALIZED" for target in client.get(
+        f"/api/admin/em1/broadcasts/{broadcast_id}").json["targets"])
 
 
 def test_admin_validation_and_inactive_administrator(setup_em1):

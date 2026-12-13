@@ -163,7 +163,7 @@ def test_migration_preserves_history_and_serializes_allocation(tmp_path):
             db.session.remove()  # release read locks before the new DDL migration
             upgrade(directory="migrations", revision="head")
             assert db.session.scalar(text("SELECT version_num FROM alembic_version")) \
-                == "f4e8c2a19b67"
+                == "c9d5e7f1a203"
             for table, count in original.items():
                 assert db.session.scalar(text(f"SELECT count(*) FROM {table}")) == count
             with db.engine.connect() as connection:

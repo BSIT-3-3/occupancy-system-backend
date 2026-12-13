@@ -161,7 +161,7 @@ def read_broadcast(broadcast_id, *, actor_id):
     actions, reasons = [], []
     if pending:
         if any(t.administrative_intent is None for t in pending):
-            actions.append("RESOLVE_ALL")
+            actions.extend(("RESOLVE_ALL", "CANCEL_ALL"))
         if broadcast.schedule_state == "ACTIVE":
             actions.append("HOLD")
         elif broadcast.schedule_state == "HELD":
@@ -223,8 +223,9 @@ def list_broadcasts(*, actor_id, limit=25, offset=0, schedule_state=None):
     for broadcast in broadcasts:
         rows = grouped[broadcast.broadcast_id]
         if rows and all(row.reservation_state == "RELEASED" for row in rows):
-            lifecycle_status = ("Cancelled" if all(row.final_outcome == "CANCELLED"
-                                               for row in rows) else "Resolved")
+            outcomes = {row.final_outcome for row in rows}
+            lifecycle_status = ("Cancelled" if outcomes == {"CANCELLED"} else
+                                "Resolved" if outcomes == {"RESOLVED"} else "Completed")
         elif any(row.reservation_state == "UNRESOLVED" and
                  row.administrative_intent is not None and any(
                      command.kind == "STOP" and command.transmission_state in
@@ -267,12 +268,12 @@ def terminate(broadcast_id, *, target_id=None, intent, actor_id, reason, idempot
     if correction and (intent != "CANCEL" or target_id is not None
                        or type(expected_version) is not int or expected_version < 1):
         raise InvalidReferenceError("Correction requires an expected broadcast version")
-    if intent not in ("RESOLVE", "CANCEL") or (intent == "CANCEL" and target_id is None and not correction):
+    if intent not in ("RESOLVE", "CANCEL"):
         raise InvalidReferenceError("Unsupported termination operation")
     reason = _reason(reason) if correction else _optional_reason(reason)
     recorded_reason = reason or DEFAULT_TERMINATION_REASON
     key = validate_idempotency_key(idempotency_key)
-    scope = "RESOLVE_ALL" if target_id is None else intent + "_TARGET"
+    scope = intent + ("_ALL" if target_id is None else "_TARGET")
     if correction:
         scope = "CANCEL_BROADCAST"
     fields = [broadcast_id, target_id, intent, reason]

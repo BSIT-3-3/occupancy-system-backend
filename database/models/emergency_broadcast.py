@@ -322,7 +322,7 @@ class EmergencyOperation(db.Model):
     __table_args__ = (
         db.UniqueConstraint("scope", "actor_id", "idempotency_key", name="uq_emergency_operation_request"),
         db.CheckConstraint(
-            "scope IN ('PUBLISH', 'RESOLVE_TARGET', 'RESOLVE_ALL', 'CANCEL_TARGET', "
+            "scope IN ('PUBLISH', 'RESOLVE_TARGET', 'RESOLVE_ALL', 'CANCEL_TARGET', 'CANCEL_ALL', "
             "'CANCEL_BROADCAST', 'COMMAND_RECOVERY')",
             name="ck_emergency_operation_scope",
         ),

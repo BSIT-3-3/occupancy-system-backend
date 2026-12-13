@@ -195,6 +195,36 @@ def cancel(broadcast_id, target_id):
         reason_optional=True)
 
 
+@em1_admin_bp.post("/broadcasts/<int:broadcast_id>/cancel-all")
+@admin_required
+def cancel_all(broadcast_id):
+    """Accept cancellation for applicable targets in one broadcast.
+    ---
+    tags: [EM1 Administration]
+    security: [{Bearer: []}]
+    parameters:
+      - {in: path, name: broadcast_id, required: true, type: integer}
+      - {in: header, name: Idempotency-Key, required: true, type: string, maxLength: 100}
+      - in: body
+        name: body
+        required: true
+        schema:
+          type: object
+          properties:
+            reason: {type: string, maxLength: 500, description: Optional administrator note}
+    responses:
+      200: {description: Per-target cancellation snapshot; termination may remain pending}
+      400: {description: Invalid reason or idempotency key}
+      401: {description: Authentication required}
+      403: {description: Active administrator required}
+      404: {description: EM1 broadcast not found}
+      409: {description: Conflicting request key or recovery state}
+      413: {description: Body exceeds 1024 bytes}
+    """
+    return _action(lambda **kwargs: terminate(broadcast_id, intent="CANCEL", **kwargs),
+                   reason_optional=True)
+
+
 @em1_admin_bp.post("/commands/<int:command_id>/recover")
 @admin_required
 def recover(command_id):

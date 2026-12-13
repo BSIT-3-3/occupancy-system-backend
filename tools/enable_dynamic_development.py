@@ -5,6 +5,8 @@ from pathlib import Path
 from dotenv import dotenv_values
 from sqlalchemy import text
 
+from simulation.dynamic import has_provisioning_revision
+
 SETTINGS = {
     "EM1_DEV_SIMULATION_ENABLED": "1",
     "EM1_DEV_DYNAMIC_ENABLED": "1",
@@ -34,7 +36,8 @@ def main():
 
     app = create_app()
     with app.app_context():
-        if db.session.scalar(text("SELECT version_num FROM alembic_version")) != "f4e8c2a19b67":
+        if not has_provisioning_revision(db.session.scalar(
+                text("SELECT version_num FROM alembic_version"))):
             raise SystemExit("The approved provisioning migration is required")
         db.session.rollback()
     missing = {key: value for key, value in SETTINGS.items() if key not in values}

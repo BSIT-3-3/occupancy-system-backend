@@ -113,9 +113,10 @@ def _serial_port(port):
 
 
 def _write_private_manifest(path, data):
-    path = Path(path).resolve()
-    if path.is_symlink() or path.exists():
+    path = Path(path)
+    if path.is_symlink() or path.exists() or path.parent.is_symlink():
         raise ValueError("Choose a new private manifest path; existing files are not overwritten")
+    path = path.parent.resolve() / path.name
     private = DirectoryEnrollmentSecrets(path.parent)
     private.root.mkdir(parents=True, exist_ok=True)
     private._protect_directory()

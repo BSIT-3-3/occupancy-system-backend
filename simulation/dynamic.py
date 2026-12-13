@@ -8,6 +8,8 @@ import secrets
 from functools import wraps
 from pathlib import Path
 
+from alembic.script import ScriptDirectory
+from alembic.script.revision import RevisionError
 from flask import Blueprint, current_app, jsonify, request
 from sqlalchemy import select, text
 
@@ -29,6 +31,22 @@ from services.errors import ServiceError
 
 dynamic_simulator_bp = Blueprint("em1_dynamic_simulator", __name__,
                                  url_prefix="/api/em1/development")
+
+REQUIRED_PROVISIONING_REVISION = "f4e8c2a19b67"
+
+
+def has_provisioning_revision(revision):
+    """Accept the approved provisioning revision and its known descendants."""
+    if not isinstance(revision, str) or not revision:
+        return False
+    migrations = Path(__file__).resolve().parents[1] / "migrations"
+    script = ScriptDirectory(str(migrations))
+    try:
+        return any(item.revision == REQUIRED_PROVISIONING_REVISION
+                   for item in script.iterate_revisions(
+                       revision, REQUIRED_PROVISIONING_REVISION, inclusive=True))
+    except RevisionError:
+        return False
 
 
 def agent_path():
@@ -211,7 +229,7 @@ def configure_dynamic_app(app, identity):
     with app.app_context():
         revision = db.session.scalar(text("SELECT version_num FROM alembic_version"))
         db.session.rollback()
-    if revision != "f4e8c2a19b67":
+    if not has_provisioning_revision(revision):
         raise ValueError("Dynamic simulator requires the approved provisioning migration")
     path = app.config.get("DEVICE_PROVISIONING_SECRET_DIR")
     if not isinstance(path, str) or not path.strip():

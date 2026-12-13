@@ -3,6 +3,7 @@ import logging
 import math
 import os
 from datetime import timedelta
+from pathlib import Path
 
 from dotenv import load_dotenv
 from flask import Flask
@@ -52,6 +53,10 @@ def create_app(config_override=None):
     )
     app.config["DEVICE_PROVISIONING_SECRET_DIR"] = os.getenv(
         "DEVICE_PROVISIONING_SECRET_DIR", ""
+    )
+    app.config["PHYSICAL_GATEWAY_MANIFEST_DIR"] = os.getenv(
+        "PHYSICAL_GATEWAY_MANIFEST_DIR",
+        str(Path(__file__).resolve().parent.parent / ".simulator")
     )
     app.config["EM1_PHYSICAL_TEST_PREP_ENABLED"] = (
         os.getenv("EM1_PHYSICAL_TEST_PREP_ENABLED", "0") == "1"

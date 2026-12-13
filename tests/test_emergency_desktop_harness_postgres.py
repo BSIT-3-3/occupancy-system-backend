@@ -169,7 +169,7 @@ def test_network_login_socket_delivery_and_resolve_all(harness):
         try:
             with engine.connect() as connection:
                 assert connection.scalar(text("SELECT version_num FROM alembic_version")) \
-                       == "f4e8c2a19b67"
+                       == "c9d5e7f1a203"
                 assert connection.scalar(text("SELECT count(*) FROM room_device")) == 5
         finally:
             engine.dispose()
