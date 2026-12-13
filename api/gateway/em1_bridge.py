@@ -70,6 +70,7 @@ class GatewayHttpClient:
         self.base_url = base_url.rstrip("/")
         self.request = request
         self.timeout = timeout
+        self._last_status = {}
 
     def call(self, device: BridgeDevice, method: str, suffix: str, *, body=None):
         path = quote(device.device_id, safe="")
@@ -79,11 +80,19 @@ class GatewayHttpClient:
             kwargs["json"] = body
         try:
             response = self.request(method, url, **kwargs)
+            if "emergency-commands" in suffix or "emergency-command-acks" in suffix:
+                key = (device.device_id, method, suffix.split("?")[0].rsplit("/", 1)[-1])
+                if self._last_status.get(key) != response.status_code:
+                    _logger.info("EM1 gateway HTTP device=%s method=%s stage=%s status=%d",
+                                 device.device_id, method, key[2], response.status_code)
+                    self._last_status[key] = response.status_code
             if response.status_code == 429 or response.status_code >= 500:
                 return None, {}
             payload = response.json()
             return response.status_code, payload if isinstance(payload, dict) else {}
         except (requests.RequestException, ValueError, TypeError):
+            _logger.warning("EM1 gateway HTTP unavailable device=%s method=%s",
+                            device.device_id, method)
             return None, {}
 
 
@@ -140,6 +149,7 @@ class EmergencyBridge:
         # generation exceeds one, never attribute a TX report to an attempt.
         self.reports = OrderedDict()
         self.threads = []
+        self._last_firmware_diag = 0.0
 
     def start(self):
         if self.stop_event.is_set():
@@ -224,6 +234,12 @@ class EmergencyBridge:
         if not isinstance(line, bytes) or len(line) > 162:
             return
         value = line.rstrip(b"\r\n")
+        if value.startswith(b"DIAG|"):
+            if (value in (b"DIAG|TX_INVALID", b"DIAG|RX_INVALID_STATUS")
+                    and time.monotonic() - self._last_firmware_diag >= 10):
+                self._last_firmware_diag = time.monotonic()
+                _logger.warning("Gateway firmware: %s", value.decode("ascii"))
+            return
         if value.startswith(b"RX|STATUS|"):
             try:
                 self.status_queue.put_nowait(value.decode("ascii"))
@@ -366,6 +382,8 @@ class EmergencyBridge:
             except queue.Empty:
                 continue
             if job.deadline and self.clock() >= job.deadline:
+                _logger.warning("EM1 serial job expired before write command=%s",
+                                job.attempt.command_id if job.attempt else "challenge")
                 continue
             if job.attempt:
                 with self.lock:
@@ -380,7 +398,12 @@ class EmergencyBridge:
                 written = self.transport.write(job.line)
                 if written != len(job.line):
                     raise OSError("Partial serial write")
+                if job.attempt:
+                    _logger.info("EM1 serial frame written device=%s command=%d attempt=%d",
+                                 job.attempt.device_id, job.attempt.command_id,
+                                 job.attempt.attempt_id)
             except (OSError, ValueError):
+                _logger.error("EM1 serial write failed; stopping Bridge workers")
                 self.stop_event.set()
                 break
 
@@ -460,14 +483,17 @@ class EmergencyBridge:
             return True
         attempt = Attempt(device.device_id, claim.command_id, payload["attempt_id"],
                           claim.generation, hashlib.sha256(signed).hexdigest())
-        self._enqueue_frame(signed, priority=0 if claim.kind == "STOP" else 2,
-                            deadline=deadline, attempt=attempt)
+        queued = self._enqueue_frame(signed, priority=0 if claim.kind == "STOP" else 2,
+                                     deadline=deadline, attempt=attempt)
+        _logger.info("EM1 permit device=%s command=%d attempt=%d queued=%s",
+                     device.device_id, claim.command_id, attempt.attempt_id, queued)
         return True
 
     def _forward_tx(self, envelope):
         with self.lock:
             attempt = self.reports.get(envelope.command_id)
         if attempt is None:
+            _logger.info("EM1 TX result cannot be attributed command=%d", envelope.command_id)
             return True
         device = self.devices.get(attempt.device_id)
         if device is None:

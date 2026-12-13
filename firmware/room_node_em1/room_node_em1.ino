@@ -475,6 +475,7 @@ void setup() {
   }
   LoRa.setSpreadingFactor(7); LoRa.setSignalBandwidth(125E3);
   LoRa.setCodingRate4(5); LoRa.setSyncWord(0x12);
+  LoRa.enableCrc();
   occupied = digitalRead(PIR_PIN) == HIGH;
   lastMotionTime = millis();
   updateOutputs(); updateLCD(true); sendStatus(true);

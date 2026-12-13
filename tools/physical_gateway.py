@@ -10,6 +10,7 @@ import getpass
 import hashlib
 import hmac
 import json
+import logging
 import os
 import time
 from pathlib import Path
@@ -140,6 +141,8 @@ def main():
         if not args.run:
             return
     if args.run:
+        logging.basicConfig(level=logging.INFO,
+                            format="%(levelname)s %(name)s: %(message)s")
         _check_active(session, manifest)
         status_bridge.BASE_URL = BASE_URL
         status_bridge.ASSISTANCE_API_URL = BASE_URL + "/assistance-requests"

@@ -92,7 +92,10 @@ static void printCommandId(const uint8_t *data) {
 static void handleLine() {
   if (lineLength < 7 || memcmp(line, "TX|EM1|", 7) != 0) return;
   size_t size = 0;
-  if (!decode64(line + 7, lineLength - 7, frame, size) || !validFrame(frame, size)) return;
+  if (!decode64(line + 7, lineLength - 7, frame, size) || !validFrame(frame, size)) {
+    Serial.println(F("DIAG|TX_INVALID"));
+    return;
+  }
   if (!EM1_HARDWARE_TX_ENABLED) {
     Serial.print(F("TX_ERROR|")); printCommandId(frame);
     Serial.println(F("|DISABLED"));
@@ -125,6 +128,7 @@ void setup() {
   LoRa.setSignalBandwidth(125E3);
   LoRa.setCodingRate4(5);
   LoRa.setSyncWord(0x12);
+  LoRa.enableCrc();
   // The host must observe this after a USB reset before starting EM1 workers.
   // The compiled default is status uplink only.
   Serial.println(EM1_HARDWARE_TX_ENABLED ? F("HELLO|EM1|TX_READY")
@@ -153,7 +157,17 @@ void loop() {
   size_t count = 0;
   while (LoRa.available() && count < sizeof(frame)) frame[count++] = (uint8_t)LoRa.read();
   if (count >= 7 && memcmp(frame, "STATUS|", 7) == 0) {
-    Serial.print(F("RX|")); Serial.write(frame, count); Serial.println();
+    // The STATUS transport is ASCII. Never forward a truncated or corrupted
+    // packet as though it were a complete Room Node report.
+    uint8_t separators = 0;
+    bool printable = true;
+    for (size_t i = 0; i < count; ++i) {
+      separators += frame[i] == '|';
+      if (frame[i] < 32 || frame[i] > 126) printable = false;
+    }
+    if (separators == 4 && printable) {
+      Serial.print(F("RX|")); Serial.write(frame, count); Serial.println();
+    } else Serial.println(F("DIAG|RX_INVALID_STATUS"));
   } else if (validFrame(frame, count)) {
     Serial.print(F("RX|EM1|")); print64(frame, count); Serial.println();
   }
