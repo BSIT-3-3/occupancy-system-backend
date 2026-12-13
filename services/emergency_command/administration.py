@@ -4,7 +4,7 @@ import json
 from datetime import UTC, datetime
 
 from flask import current_app
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from database.extensions import db
@@ -174,6 +174,57 @@ def read_broadcast(broadcast_id, *, actor_id):
             "correction_ready": prepared and not pending and successor is None,
             "available_actions": actions, "conflict_reasons": reasons,
             "targets": [project_target(t) for t in targets]}
+
+
+def list_broadcasts(*, actor_id, limit=25, offset=0, schedule_state=None):
+    """Bounded, deterministic EM1 history without radio or claim evidence."""
+    require_administrator(actor_id)
+    if (type(limit) is not int or not 1 <= limit <= 100
+            or type(offset) is not int or not 0 <= offset <= 100000
+            or schedule_state not in (None, "ACTIVE", "HELD", "CLOSED")):
+        raise InvalidReferenceError("Invalid EM1 history pagination or schedule filter")
+    selection = select(EmergencyBroadcast).where(EmergencyBroadcast.protocol_mode == "EM1")
+    if schedule_state is not None:
+        selection = selection.where(EmergencyBroadcast.schedule_state == schedule_state)
+    total = db.session.scalar(select(func.count()).select_from(selection.subquery()))
+    broadcasts = db.session.execute(selection.order_by(
+        EmergencyBroadcast.broadcast_id.desc()).limit(limit).offset(offset)).scalars().all()
+    ids = [item.broadcast_id for item in broadcasts]
+    targets = db.session.execute(select(EmergencyBroadcastTarget).where(
+        EmergencyBroadcastTarget.broadcast_id.in_(ids))).scalars().all() if ids else []
+    successors = dict(db.session.execute(select(
+        EmergencyBroadcast.supersedes_broadcast_id, EmergencyBroadcast.broadcast_id).where(
+            EmergencyBroadcast.supersedes_broadcast_id.in_(ids))).all()) if ids else {}
+    grouped = {identifier: [] for identifier in ids}
+    for target in targets:
+        grouped[target.broadcast_id].append(target)
+
+    def counts(rows, field, values):
+        return {value.lower(): sum(getattr(row, field) == value for row in rows)
+                for value in values}
+
+    items = []
+    for broadcast in broadcasts:
+        rows = grouped[broadcast.broadcast_id]
+        items.append({
+            "broadcast_id": broadcast.broadcast_id, "protocol_mode": "EM1",
+            "message_text": broadcast.message_text,
+            "schedule_state": broadcast.schedule_state, "version": broadcast.version,
+            "created_at": _as_utc(broadcast.created_at).isoformat(),
+            "created_by": broadcast.created_by,
+            "supersedes_broadcast_id": broadcast.supersedes_broadcast_id,
+            "replacement_broadcast_id": successors.get(broadcast.broadcast_id),
+            "target_count": len(rows),
+            "delivery_counts": counts(rows, "delivery_status",
+                                      ("PENDING", "DISPATCHED", "ACKNOWLEDGED", "FAILED")),
+            "unresolved_count": sum(row.reservation_state == "UNRESOLVED" for row in rows),
+            "released_count": sum(row.reservation_state == "RELEASED" for row in rows),
+            "termination_pending_count": sum(row.reservation_state == "UNRESOLVED"
+                                             and row.administrative_intent is not None for row in rows),
+            "outcome_counts": counts(rows, "final_outcome", ("RESOLVED", "CANCELLED")),
+        })
+    return {"items": items, "total": total, "limit": limit, "offset": offset,
+            "has_more": offset + len(items) < total}
 
 
 def terminate(broadcast_id, *, target_id=None, intent, actor_id, reason, idempotency_key,

@@ -1,9 +1,12 @@
 import os
 import time
-import serial
-import requests
 
+import requests
+import serial
 from dotenv import load_dotenv
+
+from api.gateway.em1_bridge import EmergencyBridge
+from api.gateway.transport import SerialDuplexTransport
 
 load_dotenv()
 
@@ -11,10 +14,10 @@ load_dotenv()
 # CONFIGURATION
 # =====================================
 
-SERIAL_PORT = os.getenv("SERIAL_PORT", "COM5")
-BAUD_RATE = int(os.getenv("BAUD_RATE", "9600"))
+SERIAL_PORT = os.getenv("SERIAL_PORT") or os.getenv("GATEWAY_SERIAL_PORT")
+BAUD_RATE = int(os.getenv("BAUD_RATE") or os.getenv("GATEWAY_BAUD_RATE") or "9600")
 
-BASE_URL = os.getenv("BACKEND_URL", "http://127.0.0.1:5000").rstrip("/")
+BASE_URL = (os.getenv("BACKEND_URL") or os.getenv("BACKEND_API_URL") or "").rstrip("/")
 
 ASSISTANCE_API_URL = f"{BASE_URL}/assistance-requests"
 OCCUPANCY_API_URL = f"{BASE_URL}/api/occupancy/events"
@@ -163,7 +166,7 @@ def process_message(message):
         print("Invalid message format")
         return
 
-    prefix, event_type, room_number, occupancy, assistance, emergency = parts
+    _prefix, event_type, room_number, occupancy, assistance, emergency = parts
 
     if event_type != "STATUS":
         return
@@ -255,40 +258,30 @@ def process_message(message):
 # =====================================
 
 def main():
-
+    if not SERIAL_PORT or not BASE_URL:
+        print("SERIAL_PORT and BACKEND_URL are required for legacy Bridge startup")
+        return
     print(f"Connecting to Gateway on {SERIAL_PORT}...")
-
     try:
-        with serial.Serial(
-            port=SERIAL_PORT,
-            baudrate=BAUD_RATE,
-            timeout=1
-        ) as gateway:
-
+        while True:
+            runtime = None
+            try:
+                transport = SerialDuplexTransport(port=SERIAL_PORT, baudrate=BAUD_RATE)
+                # The physical adapter is deliberately legacy-only in this phase.
+                runtime = EmergencyBridge(transport=transport, devices=[], api=None,
+                                          status_handler=process_message)
+                runtime.start()
+                print("Gateway connected; listening for upstream status events")
+                while not runtime.stop_event.wait(0.2):
+                    pass
+            except serial.SerialException:
+                print("Serial connection unavailable; reconnecting")
+            finally:
+                if runtime is not None:
+                    runtime.stop()
             time.sleep(2)
-
-            print("Gateway connected!")
-            print("Listening for incoming events...")
-
-            while True:
-
-                if gateway.in_waiting > 0:
-
-                    message = gateway.readline().decode(
-                        "utf-8",
-                        errors="replace"
-                    ).strip()
-
-                    if message:
-                        print("Received:", message)
-                        process_message(message)
-
-                else:
-                    time.sleep(0.01)
-
     except serial.SerialException as error:
         print("Serial connection failed:", error)
-
     except KeyboardInterrupt:
         print("Gateway Bridge stopped")
 

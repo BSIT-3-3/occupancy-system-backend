@@ -1,3 +1,4 @@
+from flask import current_app
 from sqlalchemy.exc import SQLAlchemyError
 
 from database.extensions import db
@@ -60,9 +61,15 @@ def create_device(data):
             room_id=room.room_id,
             device_code=data["device_code"],
             device_name=data.get("device_name"),
-            registration_status="REGISTERED",
+            registration_status=("PENDING" if current_app.config.get(
+                "DEVICE_PROVISIONING_API_ENABLED") is True else "REGISTERED"),
         )
         db.session.add(device)
+        if "device_kind" in data:
+            from database.models.device_provisioning import DeviceProvisioningProfile
+
+            db.session.add(DeviceProvisioningProfile(
+                device_id=device.device_id, device_kind=data["device_kind"]))
         db.session.commit()
         return device
     except SQLAlchemyError:
@@ -74,6 +81,22 @@ def update_device(device, data):
     try:
         if "room_id" in data or "registration_status" in data:
             device = lock_device_row(device.device_id)
+            if (current_app.config.get("DEVICE_PROVISIONING_API_ENABLED") is True
+                    and data.get("registration_status") == "REGISTERED"
+                    and device.registration_status != "REGISTERED"):
+                raise ConflictError("Use verified provisioning activation to register a pending device")
+            if (current_app.config.get("DEVICE_PROVISIONING_API_ENABLED") is True
+                    or current_app.config.get("DEVICE_DYNAMIC_CREDENTIALS_ENABLED") is True):
+                from database.models.device_provisioning import (
+                    DeviceProvisioningProfile,
+                )
+
+                if db.session.get(DeviceProvisioningProfile, device.device_id) is not None:
+                    if ("room_id" in data and data["room_id"] != device.room_id):
+                        raise ConflictError("Provisioned device assignment requires a reviewed replacement workflow")
+                    if ("registration_status" in data and
+                            data["registration_status"] != device.registration_status):
+                        raise ConflictError("Use provisioning activation or credential revocation to change status")
             if (("room_id" in data and data["room_id"] != device.room_id)
                     or ("registration_status" in data
                         and data["registration_status"] != "REGISTERED")):

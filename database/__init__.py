@@ -1,7 +1,7 @@
-import os
 import json
 import logging
 import math
+import os
 from datetime import timedelta
 
 from dotenv import load_dotenv
@@ -10,6 +10,7 @@ from flask_cors import CORS
 from sqlalchemy import URL
 
 from database.extensions import db, jwt, limiter, migrate, socketio
+from database.models import device_provisioning  # noqa: F401 -- register migration metadata
 
 
 def create_app(config_override=None):
@@ -42,6 +43,16 @@ def create_app(config_override=None):
     app.config["DEVICE_API_KEY_HASHES"] = {
         device_id: key_hash.lower() for device_id, key_hash in device_key_hashes.items()
     }
+    # Explicit gates: the existing development database is not migrated yet.
+    app.config["DEVICE_PROVISIONING_API_ENABLED"] = (
+        os.getenv("DEVICE_PROVISIONING_API_ENABLED", "0") == "1"
+    )
+    app.config["DEVICE_DYNAMIC_CREDENTIALS_ENABLED"] = (
+        os.getenv("DEVICE_DYNAMIC_CREDENTIALS_ENABLED", "0") == "1"
+    )
+    app.config["DEVICE_PROVISIONING_SECRET_DIR"] = os.getenv(
+        "DEVICE_PROVISIONING_SECRET_DIR", ""
+    )
     app.config["JWT_ACCESS_TOKEN_EXPIRES"] = timedelta(minutes=15)
     app.config["JWT_REFRESH_TOKEN_EXPIRES"] = timedelta(days=7)
     app.config["AUTH_SESSION_MAX_AGE"] = timedelta(days=30)
@@ -184,8 +195,9 @@ def create_app(config_override=None):
                 "Content-Type",
                 "Authorization",
                 "X-Device-Key",
+                "Idempotency-Key",
             ],
-            methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+            methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         )
 
 

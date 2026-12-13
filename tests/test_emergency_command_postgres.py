@@ -48,10 +48,13 @@ def migrated_postgres_app():
             "SQLALCHEMY_DATABASE_URI": schema_url,
             "JWT_SECRET_KEY": "isolated-emergency-test-secret-at-least-32-chars",
             "DEVICE_API_KEY_HASHES": {},
+            "DEVICE_PROVISIONING_API_ENABLED": False,
+            "DEVICE_DYNAMIC_CREDENTIALS_ENABLED": False,
+            "DEVICE_PROVISIONING_SECRET_DIR": "",
             "RATELIMIT_ENABLED": False,
         })
         with app.app_context():
-            upgrade(directory="migrations", revision="e5f1a1b2c3d4")
+            upgrade(directory="migrations", revision="head")
         yield app, schema_url
     finally:
         with administrator_engine.begin() as connection:

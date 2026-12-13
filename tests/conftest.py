@@ -24,6 +24,9 @@ def app():
             "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
             "JWT_SECRET_KEY": "test-only-secret-key-material-at-least-32-characters",
             "DEVICE_API_KEY_HASHES": {},
+            "DEVICE_PROVISIONING_API_ENABLED": False,
+            "DEVICE_DYNAMIC_CREDENTIALS_ENABLED": False,
+            "DEVICE_PROVISIONING_SECRET_DIR": "",
             "RATELIMIT_ENABLED": False,
         }
     )

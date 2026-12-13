@@ -10,10 +10,12 @@ from services.device.reconciliation_worker import (
     start_reconciliation_worker,
     stop_reconciliation_worker,
 )
+from simulation.development import configure_app
 
 app = create_app()
 
 register_blueprints(app)
+development_simulation = configure_app(app)
 register_cli_commands(app)
 
 # Initialize Swagger
@@ -43,7 +45,10 @@ if __name__ == "__main__":
         if is_reloader_child:
             start_reconciliation_worker(app)
             worker_started = True
-        socketio.run(app, debug=False)
+        if development_simulation:
+            socketio.run(app, host="127.0.0.1", port=5000, debug=False)
+        else:
+            socketio.run(app, debug=False)
     finally:
         if worker_started:
             stop_reconciliation_worker(app)

@@ -1,4 +1,5 @@
-from flask import Blueprint
+from flask import Blueprint, current_app
+from flask_jwt_extended import get_jwt_identity
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from api.authentication.validation import (
@@ -23,7 +24,7 @@ device_management_bp = Blueprint("device_management", __name__)
 
 # Fields an administrator may set when registering a device. ``device_id``
 # is required on creation but can never be changed afterwards.
-_DEVICE_CREATE_FIELDS = {"device_id", "device_code", "device_name", "room_id"}
+_DEVICE_CREATE_FIELDS = {"device_id", "device_code", "device_name", "room_id", "device_kind"}
 
 # Administrators control the device lifecycle independently of Gateway credentials.
 _DEVICE_UPDATE_FIELDS = {"device_code", "device_name", "room_id", "registration_status"}
@@ -63,6 +64,13 @@ def _validate_device_create():
     if error:
         return None, error
     data["room_id"] = room_id
+
+    if "device_kind" in data:
+        if data["device_kind"] not in ("SIMULATED", "PHYSICAL"):
+            return None, error_response("Invalid device_kind", 400,
+                                        allowed_values=["SIMULATED", "PHYSICAL"])
+        if current_app.config.get("DEVICE_PROVISIONING_API_ENABLED") is not True:
+            return None, error_response("Device provisioning is disabled", 503)
 
     return data, None
 
@@ -228,6 +236,24 @@ def get_available_rooms():
         return database_error_response("device.available_rooms", error)
 
 
+@device_management_bp.get("/devices/provisioning-capabilities")
+@limiter.limit(READ)
+@admin_required
+def get_provisioning_capabilities():
+    """Tell the existing desktop whether new registrations use PENDING.
+    ---
+    tags: [Device Management]
+    security: [{Bearer: []}]
+    responses:
+      200: {description: Non-secret provisioning capabilities and registration default}
+    """
+    enabled = current_app.config.get("DEVICE_PROVISIONING_API_ENABLED") is True
+    return success_response({"enabled": enabled,
+                             "new_device_status": "PENDING" if enabled else "REGISTERED",
+                             "simulated_capacity": 5,
+                             "physical_activation_enabled": False})
+
+
 @device_management_bp.get("/devices/<device_id>")
 @limiter.limit(READ)
 @admin_required
@@ -266,7 +292,7 @@ def get_device(device_id):
 @limiter.limit(WRITE)
 @admin_required
 def create_device():
-    """Register a room device. New devices begin as PENDING.
+    """Register a Room Node; dynamic provisioning starts it as PENDING.
     ---
     tags:
       - Device Management
@@ -297,9 +323,12 @@ def create_device():
             room_id:
               type: integer
               example: 1
+            device_kind:
+              type: string
+              enum: [SIMULATED, PHYSICAL]
     responses:
       201:
-        description: Device registered and ready for Gateway reports
+        description: Device created; PENDING when dynamic provisioning is enabled
       400:
         description: Invalid input
       401:
@@ -390,7 +419,7 @@ def replace_device(device_id):
               type: integer
             registration_status:
               type: string
-              enum: [PENDING, DEACTIVATED]
+              enum: [PENDING, REGISTERED, DEACTIVATED]
     responses:
       200:
         description: Device updated
@@ -437,7 +466,7 @@ def patch_device(device_id):
               type: integer
             registration_status:
               type: string
-              enum: [PENDING, DEACTIVATED]
+              enum: [PENDING, REGISTERED, DEACTIVATED]
     responses:
       200:
         description: Device updated
@@ -488,7 +517,19 @@ def delete_device(device_id):
         device = device_service.get_device(device_id)
         if device is None:
             return error_response("Device not found", 404)
-        device_service.deactivate_device(device)
+        if (current_app.config.get("DEVICE_PROVISIONING_API_ENABLED") is True
+                or current_app.config.get("DEVICE_DYNAMIC_CREDENTIALS_ENABLED") is True):
+            from database.extensions import db
+            from database.models.device_provisioning import DeviceProvisioningProfile
+            from services.device.provisioning import revoke_credentials
+
+            if db.session.get(DeviceProvisioningProfile, device_id) is not None:
+                revoke_credentials(device_id, actor_id=int(get_jwt_identity()),
+                                   reason="Device Management deactivation")
+            else:
+                device_service.deactivate_device(device)
+        else:
+            device_service.deactivate_device(device)
         return success_response(
             {"message": "Device deactivated", "device_id": device_id}
         )
@@ -496,3 +537,7 @@ def delete_device(device_id):
         return service_error_response(error)
     except SQLAlchemyError as error:
         return database_error_response("device.deactivate", error)
+
+
+# Keep provisioning routes under the established Device Management blueprint.
+from api.device_management import provisioning_routes  # noqa: F401

@@ -11,6 +11,7 @@ from api.responses import (
 )
 from api.security import admin_required
 from services.emergency_command.administration import (
+    list_broadcasts,
     read_broadcast,
     recover_stop,
     terminate,
@@ -44,6 +45,37 @@ def _action(work, *fields):
         idempotency_key=request.headers.get("Idempotency-Key"),
         **{field: data[field] for field in fields},
     ))
+
+
+@em1_admin_bp.get("/broadcasts")
+@admin_required
+def list_em1_broadcasts():
+    """List bounded EM1 history, excluding legacy records and sensitive evidence.
+    ---
+    tags: [EM1 Administration]
+    security: [{Bearer: []}]
+    parameters:
+      - {in: query, name: limit, type: integer, default: 25, minimum: 1, maximum: 100}
+      - {in: query, name: offset, type: integer, default: 0, minimum: 0, maximum: 100000}
+      - {in: query, name: schedule_state, type: string, enum: [ACTIVE, HELD, CLOSED]}
+    responses:
+      200: {description: EM1 history items, counts, total and pagination metadata}
+      400: {description: Invalid pagination or filter}
+      401: {description: Authentication required}
+      403: {description: Active administrator required}
+    """
+    try:
+        limit = int(request.args.get("limit", "25"))
+        offset = int(request.args.get("offset", "0"))
+    except ValueError:
+        return error_response("Invalid EM1 history pagination", 400)
+    if set(request.args) - {"limit", "offset", "schedule_state"}:
+        return error_response("Unsupported EM1 history query field", 400)
+    if any(len(request.args.getlist(name)) != 1 for name in request.args):
+        return error_response("Repeated EM1 history query field", 400)
+    return _run(lambda: list_broadcasts(
+        actor_id=int(get_jwt_identity()), limit=limit, offset=offset,
+        schedule_state=request.args.get("schedule_state")))
 
 
 @em1_admin_bp.get("/broadcasts/<int:broadcast_id>")

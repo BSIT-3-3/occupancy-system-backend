@@ -2,6 +2,7 @@ import hashlib
 import hmac
 
 from flask import current_app
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from database.extensions import db
@@ -20,6 +21,18 @@ def authenticate_device_key(device_id, supplied_key, *, room_id=None):
 
     configured_hashes = current_app.config.get("DEVICE_API_KEY_HASHES", {})
     expected_hash = configured_hashes.get(device_id.strip()) if isinstance(configured_hashes, dict) else None
+    if current_app.config.get("DEVICE_DYNAMIC_CREDENTIALS_ENABLED") is True:
+        # This gate remains off until the provisioning migration is deployed.
+        from database.models.device_provisioning import (
+            DeviceHttpCredential,
+            DeviceProvisioningProfile,
+        )
+
+        versions = db.session.execute(select(DeviceHttpCredential).where(
+            DeviceHttpCredential.device_id == device_id.strip())).scalars().all()
+        if versions or db.session.get(DeviceProvisioningProfile, device_id.strip()):
+            active = next((item for item in versions if item.state == "ACTIVE"), None)
+            expected_hash = active.credential_hash if active else None
     if not isinstance(supplied_key, str) or not isinstance(expected_hash, str):
         return None
     supplied_hash = hash_device_key(supplied_key)

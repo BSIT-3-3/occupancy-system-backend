@@ -20,6 +20,7 @@ from services.emergency_gateway.physical import process_local_termination
 from services.emergency_gateway.transmissions import record_transmission
 from services.errors import ServiceError
 from services.security.rate_limits import DEVICE, device_key_func
+from simulation.access import simulation_enabled
 
 em1_gateway_bp = Blueprint("em1_gateway", __name__, url_prefix="/api/gateway/devices")
 
@@ -27,8 +28,11 @@ em1_gateway_bp = Blueprint("em1_gateway", __name__, url_prefix="/api/gateway/dev
 def simulation_only(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
-        if (current_app.config.get("TESTING") is not True
-                or current_app.config.get("EM1_SIMULATION_API_ENABLED") is not True):
+        if not simulation_enabled():
+            return error_response("Not found", 404)
+        if (current_app.config.get("EM1_DEV_SIMULATION_ACTIVE") is True
+                and kwargs.get("device_id") not in current_app.config.get(
+                    "EM1_DEV_PROVISIONED_DEVICE_IDS", frozenset())):
             return error_response("Not found", 404)
         if request.content_length is not None and request.content_length > 1024:
             return error_response("EM1 request body exceeds 1024 bytes", 413)

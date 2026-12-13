@@ -6,7 +6,6 @@ import threading
 
 from api.gateway.bridge import process_message
 
-
 DEFAULT_TRANSMISSION_INTERVAL_SECONDS = 30.0
 TRANSMISSION_INTERVAL_ENV = "NODE_SIMULATOR_INTERVAL_SECONDS"
 
@@ -91,6 +90,38 @@ class NodeSimulator:
             wake_event.set()  # Send the current state immediately on start.
             worker.start()
             return True
+
+    def add_node(self, room_number, initial_state=None):
+        """Add one status worker without restarting existing Room Nodes."""
+        with self._state_lock:
+            if room_number in self.nodes:
+                return False
+            self.nodes[room_number] = dict(initial_state or {
+                "occupancy": "AVAILABLE", "assistance": "NONE", "emergency": "0"})
+            self._transmissions[room_number] = {
+                "state": "STOPPED", "thread": None, "stop": None, "wake": None}
+        return self.start_node(room_number)
+
+    def remove_node(self, room_number):
+        """Stop one worker after authenticated discovery removes its device."""
+        with self._state_lock:
+            transmission = self._transmissions.get(room_number)
+            if transmission is None:
+                return False
+            transmission["state"] = "STOPPED"
+            if transmission["stop"] is not None:
+                transmission["stop"].set()
+            if transmission["wake"] is not None:
+                transmission["wake"].set()
+            worker = transmission["thread"]
+        if worker is not None and worker is not threading.current_thread():
+            worker.join(timeout=2)
+            if worker.is_alive():
+                raise RuntimeError("Simulated status worker did not stop")
+        with self._state_lock:
+            self._transmissions.pop(room_number, None)
+            self.nodes.pop(room_number, None)
+        return True
 
     def pause_node(self, room_number):
         with self._state_lock:
@@ -208,7 +239,7 @@ class NodeSimulator:
             self.output(f"\nSIMULATED TX: {packet}")
             try:
                 self.message_processor(packet)
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 -- keep the independent status worker alive
                 # Keep this node's reporting worker alive; Bridge/API failures are
                 # expected to be isolated by the Bridge, but report unexpected errors.
                 self.output(
@@ -339,4 +370,30 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--em1-simulation", action="store_true")
+    parser.add_argument("--em1-desktop-harness", action="store_true")
+    parser.add_argument("--storage")
+    parser.add_argument("--initialize", action="store_true")
+    parser.add_argument("--port", type=int, default=int(os.getenv("EM1_SIM_PORT", "5001")))
+    arguments = parser.parse_args()
+    if arguments.em1_simulation and arguments.em1_desktop_harness:
+        parser.error("Choose one EM1 simulator mode")
+    if arguments.em1_simulation or arguments.em1_desktop_harness:
+        if not arguments.storage:
+            parser.error("--storage is required for isolated EM1 simulation")
+        from simulation.console import run
+        run(arguments.storage, network=arguments.em1_desktop_harness,
+            initialize=arguments.initialize, port=arguments.port)
+    else:
+        from simulation.development import enabled
+        if enabled():
+            if os.getenv("EM1_DEV_DYNAMIC_ENABLED") == "1":
+                from simulation.dynamic_runtime import run
+            else:
+                from simulation.dev_runtime import run
+            run(NodeSimulator, _configured_interval())
+        else:
+            main()

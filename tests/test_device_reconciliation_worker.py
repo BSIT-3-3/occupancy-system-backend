@@ -1,8 +1,10 @@
+import os
 import threading
 import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy.engine import make_url
 
 from database import create_app
 from database.extensions import db
@@ -23,10 +25,17 @@ from services.device.reconciliation_worker import (
 @pytest.fixture
 def file_app(tmp_path):
     database_path = str(tmp_path / "reconciliation.sqlite").replace("\\", "/")
+    database_url = os.getenv("DEVICE_RECONCILIATION_TEST_POSTGRES_URL")
+    if database_url is not None:
+        parsed = make_url(database_url)
+        if (parsed.get_backend_name() != "postgresql"
+                or not parsed.database.startswith("phase7832_races")
+                or os.getenv("DEVICE_RECONCILIATION_TEST_POSTGRES_ISOLATED") != "1"):
+            pytest.fail("Device reconciliation race requires an isolated PostgreSQL database")
     app = create_app(
         {
             "TESTING": True,
-            "SQLALCHEMY_DATABASE_URI": "sqlite:///" + database_path,
+            "SQLALCHEMY_DATABASE_URI": database_url or "sqlite:///" + database_path,
             "JWT_SECRET_KEY": "test-only-secret-key-material-at-least-32-characters",
             "DEVICE_API_KEY_HASHES": {},
             "RATELIMIT_ENABLED": False,

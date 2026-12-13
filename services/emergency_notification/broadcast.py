@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 
+from flask import current_app
 from sqlalchemy import or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -81,6 +82,11 @@ def create_broadcast(
 
     try:
         selected_device_by_room = {d.room_id: d.device_id for d in devices}
+        if current_app.config.get("EM1_DEV_SIMULATION_ACTIVE") is True:
+            protected = current_app.config.get("EM1_DEV_PROVISIONED_DEVICE_IDS", frozenset())
+            if any(selected_device_by_room.get(room_id) in protected
+                   for room_id in unique_room_ids):
+                raise ConflictError("Use the EM1 simulator route for provisioned Room Nodes")
         for room_id in sorted(unique_room_ids):
             check_exposure(room_id, selected_device_by_room.get(room_id))
         broadcast = EmergencyBroadcast(

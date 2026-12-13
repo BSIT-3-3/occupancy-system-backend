@@ -144,6 +144,9 @@ class EmergencyRadioKeyVersion(db.Model):
     __table_args__ = (
         db.CheckConstraint("key_id BETWEEN 1 AND 255", name="ck_emergency_radio_key_id"),
         db.CheckConstraint("state IN ('STAGED', 'ACTIVE', 'RETIRED')", name="ck_emergency_radio_key_state"),
+        db.Index("uq_emergency_radio_active", "device_id", unique=True,
+                 postgresql_where=db.text("state = 'ACTIVE'"),
+                 sqlite_where=db.text("state = 'ACTIVE'")),
     )
 
 
