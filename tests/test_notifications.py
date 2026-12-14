@@ -4,6 +4,8 @@ from flask_jwt_extended import create_access_token
 from werkzeug.security import generate_password_hash
 
 from database.extensions import db
+from database.models.activity_log import ActivityLog
+from database.models.assistance_request import AssistanceRequest
 from database.models.notification import Notification
 from database.models.notification_read import NotificationRead
 from database.models.role import Role
@@ -142,6 +144,75 @@ def test_get_and_delete_notification(app, client, unauthenticated_client, occupa
         assert db.session.query(NotificationRead).filter_by(
             notification_id=notification_id
         ).count() == 0
+
+
+def test_clear_all_notifications_preserves_sources_and_accepts_new_events(
+    app, client, unauthenticated_client, occupancy_data
+):
+    url = "/api/notifications"
+    headers = {"X-Device-Key": occupancy_data["device_key"]}
+    payload = {
+        "room_id": occupancy_data["room_id"],
+        "device_id": occupancy_data["device_id"],
+    }
+    for _ in range(2):
+        assert unauthenticated_client.post(
+            "/assistance-requests", json=payload, headers=headers
+        ).status_code == 201
+    notifications = client.get(url).json["items"]
+    assert len(notifications) == 2
+    assert client.post(f"{url}/{notifications[0]['notification_id']}/read").status_code == 200
+
+    assert unauthenticated_client.delete(url).status_code == 401
+    with app.app_context():
+        staff_role = db.session.query(Role).filter_by(role_name="STAFF").one_or_none()
+        if staff_role is None:
+            staff_role = Role(role_name="STAFF")
+            db.session.add(staff_role)
+            db.session.flush()
+        staff = User(
+            username="notification-staff",
+            password=generate_password_hash("staff-password-123"),
+            role_id=staff_role.role_id,
+            status="ACTIVE",
+        )
+        db.session.add(staff)
+        db.session.flush()
+        session = UserSession(
+            user_id=staff.user_id,
+            expires_at=datetime.now(UTC) + timedelta(days=1),
+        )
+        db.session.add(session)
+        db.session.flush()
+        staff_token = create_access_token(
+            identity=str(staff.user_id),
+            additional_claims={"sid": session.session_id},
+        )
+        db.session.commit()
+    assert unauthenticated_client.delete(
+        url, headers={"Authorization": f"Bearer {staff_token}"}
+    ).status_code == 403
+
+    cleared = client.delete(url)
+    assert cleared.status_code == 200
+    assert cleared.json == {
+        "cleared_count": 2,
+        "cleared_through_id": notifications[0]["notification_id"],
+    }
+    assert client.get(url).json["items"] == []
+    assert client.get(url).json["unread_count"] == 0
+    assert client.delete(url).json["cleared_count"] == 0
+    with app.app_context():
+        assert db.session.query(AssistanceRequest).count() == 2
+        assert db.session.query(NotificationRead).count() == 0
+        assert db.session.query(ActivityLog).filter_by(
+            category="AUDIT", event_type="NOTIFICATIONS_CLEARED"
+        ).count() == 2
+
+    assert unauthenticated_client.post(
+        "/assistance-requests", json=payload, headers=headers
+    ).status_code == 201
+    assert len(client.get(url).json["items"]) == 1
 
 
 def test_gateway_occupancy_and_heartbeat_notifications_are_not_duplicated(

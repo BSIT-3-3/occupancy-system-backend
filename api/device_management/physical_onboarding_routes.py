@@ -8,6 +8,7 @@ from api.responses import error_response, service_error_response, success_respon
 from api.security import admin_required
 from database.extensions import limiter
 from services.device import physical_onboarding
+from services.device.physical_usb import UsbDiagnosticError
 from services.errors import ServiceError
 from services.security.rate_limits import READ, WRITE
 from simulation.development import _database_identity
@@ -73,7 +74,7 @@ def physical_usb_install(device_id):
       200: {description: Radio proof and private Gateway configuration ready; no secrets}
       400: {description: Invalid port selection}
       403: {description: Not a local administrator request}
-      409: {description: Wrong device, unresolved exposure, or setup conflict}
+      409: {description: Wrong device, setup conflict, or allowlisted USB and firmware diagnostic}
       503: {description: Local physical onboarding disabled}
     """
     blocked = _local_setup_enabled()
@@ -88,6 +89,10 @@ def physical_usb_install(device_id):
         return success_response(result)
     except ServiceError as error:
         return service_error_response(error)
+    except UsbDiagnosticError as error:
+        # Only fixed firmware codes from physical_usb are safe to return to
+        # the administrator. Arbitrary serial data and private material stay hidden.
+        return error_response(str(error), 409)
     except (OSError, RuntimeError, UnicodeError, ValueError):
         # USB details and private configuration stay out of HTTP errors and logs.
         return error_response("USB setup failed. Check the selected Room Node, cable, and firmware, then retry the same setup.", 409)

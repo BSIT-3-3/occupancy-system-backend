@@ -290,7 +290,7 @@ def register():
         required: true
         schema:
           type: object
-          required: [username, password, first_name, last_name]
+          required: [username, password, confirm_password, first_name, last_name]
           properties:
             username:
               type: string
@@ -298,6 +298,8 @@ def register():
             password:
               type: string
               minLength: 8
+            confirm_password:
+              type: string
             first_name:
               type: string
               maxLength: 50
@@ -312,7 +314,7 @@ def register():
               maxLength: 20
     responses:
       201:
-        description: Registration successful; account cannot log in
+        description: Registration submitted for administrator approval; no login access
       400:
         description: Invalid request or field values
       409:
@@ -320,20 +322,28 @@ def register():
       500:
         description: Registration failed
     """
-    required_fields = ["username", "password", "first_name", "last_name"]
+    required_fields = ["username", "password", "confirm_password", "first_name", "last_name"]
     data, error = validate_json_request(required_fields)
     if error:
         return error
 
-    for field in required_fields:
+    allowed_fields = set(required_fields) | {"middle_name", "contact_number"}
+    if set(data) - allowed_fields:
+        return error_response("Unsupported registration fields", 400)
+
+    for field in ("username", "first_name", "last_name"):
         data[field], error = validate_string_field(data, field)
         if error:
             return error
 
     if len(data["username"]) > 50:
         return error_response("username must not exceed 50 characters", 400)
+    if not isinstance(data["password"], str) or not isinstance(data["confirm_password"], str):
+        return error_response("Password fields must be strings", 400)
     if len(data["password"]) < 8:
         return error_response("Password must be at least 8 characters", 400)
+    if data["password"] != data["confirm_password"]:
+        return error_response("Passwords do not match", 400)
 
     for field, limit in (("first_name", 50), ("last_name", 50)):
         if len(data[field]) > limit:
@@ -359,7 +369,7 @@ def register():
 
     return success_response(
         {
-            "message": "Registration successful",
+            "message": "Registration submitted for administrator approval",
             "user": {
                 "user_id": user.user_id,
                 "username": user.username,

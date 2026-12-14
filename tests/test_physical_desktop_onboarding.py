@@ -11,6 +11,7 @@ from test_device_provisioning_api import _device, _enable, _proof
 
 from api.gateway import bridge as status_bridge
 from services.device import physical_onboarding
+from services.device.physical_usb import require_install_ack
 from tools import physical_gateway
 
 
@@ -37,6 +38,38 @@ def test_local_usb_routes_are_admin_gated_and_do_not_return_secrets(
     installed = client.post(path, json={"port": "COM20"})
     assert installed.status_code == 200 and installed.json["radio_verified"] is True
     assert "key" not in str(installed.json).lower()
+
+
+@pytest.mark.parametrize("firmware_reply,expected_code", [
+    (b"EM1I|CONFIG_WRITE_FAILED", "CONFIG_WRITE_FAILED"),
+    (b"EM1I|STATE_WRITE_FAILED", "STATE_WRITE_FAILED"),
+    (b"EM1I|RECOVERY_REQUIRED", "RECOVERY_REQUIRED"),
+    (b"untrusted-secret-serial-data", "NO_VALID_REPLY"),
+])
+def test_desktop_usb_route_preserves_only_safe_firmware_reasons(
+        app, client, monkeypatch, firmware_reply, expected_code):
+    app.config.update(DEVICE_PROVISIONING_API_ENABLED=True,
+                      EM1_PHYSICAL_TEST_PREP_ENABLED=True)
+    monkeypatch.setattr("api.device_management.physical_onboarding_routes._database_identity",
+                        lambda: {"database": "isolated"})
+
+    def reject(_device_id, _port, *, actor_id):
+        require_install_ack(firmware_reply)
+
+    monkeypatch.setattr(physical_onboarding, "install", reject)
+    response = client.post("/devices/TEST-NODE/physical-usb-install",
+                           json={"port": "COM22"})
+    assert response.status_code == 409
+    assert expected_code in response.json["error"]
+    assert "untrusted-secret-serial-data" not in str(response.json)
+
+    monkeypatch.setattr(physical_onboarding, "install",
+                        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                            RuntimeError("private material")))
+    generic = client.post("/devices/TEST-NODE/physical-usb-install",
+                          json={"port": "COM22"})
+    assert generic.status_code == 409
+    assert "private material" not in str(generic.json)
 
 
 def test_remote_usb_material_requires_separate_gate_and_loopback(

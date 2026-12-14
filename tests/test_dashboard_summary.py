@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 from sqlalchemy.exc import SQLAlchemyError
 
 from database.extensions import db
@@ -20,6 +22,9 @@ def test_dashboard_summary_uses_current_database_state(
     assert empty.json["rooms"] == []
     assert empty.json["emergency_alerts"] == []
     assert empty.json["room_counts"]["total_count"] == 0
+    assert empty.json["heartbeat_timeout_seconds"] == app.config[
+        "DEVICE_HEARTBEAT_TIMEOUT_SECONDS"
+    ]
 
     with app.app_context():
         available = Room(room_number="101", room_name="Room 101")
@@ -34,6 +39,8 @@ def test_dashboard_summary_uses_current_database_state(
             room_id=available.room_id,
             device_code="CODE101",
             registration_status="REGISTERED",
+            current_status="ONLINE",
+            last_communication_at=datetime.now(UTC).replace(tzinfo=None),
         )
         emergency_device = RoomDevice(
             device_id="DEV102", room_id=occupied.room_id,
@@ -76,12 +83,19 @@ def test_dashboard_summary_uses_current_database_state(
     assert body["active_emergency_count"] == 1
     assert body["emergency_alerts"][0]["message_text"] == "Evacuate"
     assert body["device_counts"]["registered_count"] == 2
+    assert body["heartbeat_timeout_seconds"] == app.config[
+        "DEVICE_HEARTBEAT_TIMEOUT_SECONDS"
+    ]
+    assert body["generated_at"].endswith("+00:00")
     assert (
         next(room for room in body["rooms"] if room["room_id"] == available_id)[
             "device"
         ]["device_id"]
         == "DEV101"
     )
+    assert next(room for room in body["rooms"] if room["room_id"] == available_id)[
+        "device"
+    ]["last_communication_at"].endswith("+00:00")
 
     with app.app_context():
         db.session.get(Room, available_id).occupancy_status = "OCCUPIED"

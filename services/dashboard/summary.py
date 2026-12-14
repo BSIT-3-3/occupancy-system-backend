@@ -1,5 +1,7 @@
 from datetime import UTC, datetime
 
+from flask import current_app
+
 from database.extensions import db
 from database.models.assistance_request import AssistanceRequest
 from database.models.emergency_broadcast import (
@@ -38,6 +40,9 @@ def get_dashboard_summary():
 
     return {
         "generated_at": datetime.now(UTC).isoformat(),
+        "heartbeat_timeout_seconds": current_app.config[
+            "DEVICE_HEARTBEAT_TIMEOUT_SECONDS"
+        ],
         "rooms": [room.to_dict() for room in rooms],
         "room_counts": {
             "total_count": len(rooms),

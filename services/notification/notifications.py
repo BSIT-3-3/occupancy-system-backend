@@ -9,6 +9,7 @@ from database.models.notification import Notification
 from database.models.notification_read import NotificationRead
 from realtime.event_names import NOTIFICATION_CREATED
 from realtime.publisher import publish_admin_event
+from services.activity_log.logs import add_log
 
 _logger = logging.getLogger(__name__)
 
@@ -70,6 +71,29 @@ def delete_notification(notification_id):
     db.session.delete(notification)
     db.session.commit()
     return True
+
+
+def clear_notifications(*, user_id):
+    """Remove current notification rows while retaining their source records."""
+    through_id = db.session.query(db.func.max(Notification.notification_id)).scalar() or 0
+    if through_id:
+        db.session.query(NotificationRead).filter(
+            NotificationRead.notification_id <= through_id
+        ).delete(synchronize_session=False)
+        deleted_count = db.session.query(Notification).filter(
+            Notification.notification_id <= through_id
+        ).delete(synchronize_session=False)
+    else:
+        deleted_count = 0
+    add_log(
+        category="AUDIT",
+        event_type="NOTIFICATIONS_CLEARED",
+        actor_id=str(user_id),
+        resource_type="notification",
+        details={"deleted_count": deleted_count, "through_id": through_id},
+    )
+    db.session.commit()
+    return deleted_count, through_id
 
 
 def get_notification_api(notification_id):

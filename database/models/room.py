@@ -1,3 +1,5 @@
+from datetime import UTC
+
 from database.extensions import db
 
 
@@ -31,7 +33,11 @@ class Room(db.Model):
                     "registration_status": self.device.registration_status,
                     "current_status": self.device.current_status,
                     "last_communication_at": (
-                        self.device.last_communication_at.isoformat()
+                        (
+                            self.device.last_communication_at.replace(tzinfo=UTC)
+                            if self.device.last_communication_at.tzinfo is None
+                            else self.device.last_communication_at.astimezone(UTC)
+                        ).isoformat()
                         if self.device.last_communication_at
                         else None
                     ),

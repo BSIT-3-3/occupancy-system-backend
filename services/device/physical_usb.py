@@ -28,6 +28,17 @@ _INSTALL_FAILURES = {
 }
 
 
+class UsbDiagnosticError(RuntimeError):
+    """A fixed USB/firmware explanation safe for administrator-facing errors."""
+
+
+class UsbInstallRejectedError(UsbDiagnosticError):
+    """A firmware installation failure with a fixed, non-secret explanation."""
+
+    def __init__(self, reason):
+        super().__init__(f"Room Node rejected configuration: {reason}; no backend issuance was recorded")
+
+
 def crc16(data):
     value = 0xFFFF
     for byte in data:
@@ -73,32 +84,41 @@ def _query(node):
         if line:
             break
     if not line:
-        raise RuntimeError(
-            "No EM1Q reply at 9600 baud. Upload the current Room Node sketch "
+        raise UsbDiagnosticError(
+            "NO_IDENTITY_REPLY: No EM1Q reply at 9600 baud. Upload the current Room Node sketch "
             "and close other serial programs before retrying the same enrollment"
         )
     try:
         line = line.decode("ascii", errors="strict")
     except UnicodeError as error:
-        raise RuntimeError("Room Node USB reply is not ASCII at 9600 baud") from error
+        raise UsbDiagnosticError("NON_ASCII_REPLY: Room Node USB reply is not ASCII at 9600 baud") from error
     if line == "EM1Q|UNPROVISIONED":
         return None
     parts = line.split("|")
     if len(parts) != 7 or parts[0] != "EM1Q" or parts[6] not in ("IDLE", "ACTIVE"):
-        raise RuntimeError(
-            "Room Node USB identity format is incompatible. Upload the current "
+        raise UsbDiagnosticError(
+            "INCOMPATIBLE_IDENTITY: Room Node USB identity format is incompatible. Upload the current "
             "Room Node sketch before retrying the same enrollment"
         )
-    key_ids = [int(item) for item in parts[5].split(",")]
+    try:
+        address, generation = int(parts[3]), int(parts[4])
+        key_ids = [int(item) for item in parts[5].split(",")]
+    except ValueError as error:
+        raise UsbDiagnosticError("INVALID_IDENTITY_VALUES: Room Node USB identity has invalid numeric fields") from error
     if len(key_ids) != 2:
-        raise RuntimeError("Room Node key-version response is invalid")
+        raise UsbDiagnosticError("INVALID_KEY_VERSION_REPLY: Room Node key-version response is invalid")
     return {"device_id": parts[1], "room_number": parts[2],
-            "address": int(parts[3]), "generation": int(parts[4]),
+            "address": address, "generation": generation,
             "key_ids": key_ids, "state": parts[6]}
 
 
 def _serial_port(port):
-    connection = serial.Serial(port=port, baudrate=9600, timeout=3, write_timeout=3)
+    try:
+        connection = serial.Serial(port=port, baudrate=9600, timeout=3, write_timeout=3)
+    except (serial.SerialException, OSError) as error:
+        raise UsbDiagnosticError(
+            "PORT_UNAVAILABLE: the selected USB port could not be opened. Close other serial programs and check the cable"
+        ) from error
     time.sleep(2.5)  # A Nano normally resets when the USB serial port opens.
     return connection
 
@@ -111,7 +131,7 @@ def require_install_ack(reply):
     reason = _INSTALL_FAILURES.get(status)
     if reason is None:
         reason = "NO_VALID_REPLY: timeout, unexpected firmware response, or serial framing error"
-    raise RuntimeError(f"Room Node rejected configuration: {reason}; no backend issuance was recorded")
+    raise UsbInstallRejectedError(reason)
 
 
 def _write_private_manifest(path, data):

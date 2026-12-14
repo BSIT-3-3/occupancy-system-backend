@@ -3,11 +3,11 @@ from datetime import UTC, datetime, timedelta
 from flask_jwt_extended import create_access_token
 from werkzeug.security import generate_password_hash
 
+from api.security import validate_admin_access_token
 from database.extensions import db
 from database.models.role import Role
 from database.models.user import User
 from database.models.user_session import UserSession
-from api.security import validate_admin_access_token
 
 
 def test_admin_login_returns_bearer_token(client, unauthenticated_client):
@@ -142,6 +142,7 @@ def test_only_active_admin_accounts_can_login(app, unauthenticated_client):
             identity=str(staff_user.user_id),
             additional_claims={"sid": staff_session.session_id},
         )
+        staff_user_id = staff_user.user_id
         db.session.commit()
 
     forbidden = unauthenticated_client.get(
@@ -149,6 +150,12 @@ def test_only_active_admin_accounts_can_login(app, unauthenticated_client):
     )
     assert forbidden.status_code == 403
     assert forbidden.json == {"error": "Admin access required"}
+    for action in ("approve", "reject", "activate", "deactivate"):
+        denied = unauthenticated_client.post(
+            f"/users/{staff_user_id}/{action}",
+            headers={"Authorization": f"Bearer {staff_token}"},
+        )
+        assert denied.status_code == 403
 
 
 def test_admin_bootstrap_is_operator_only_and_hashes_password(app):

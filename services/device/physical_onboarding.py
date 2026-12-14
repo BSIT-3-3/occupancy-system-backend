@@ -20,6 +20,7 @@ from database.models.room_device import RoomDevice
 from services.activity_log.logs import add_log
 from services.device import provisioning, provisioning_verification
 from services.device.physical_usb import (
+    UsbDiagnosticError,
     _query,
     _serial_port,
     _write_private_manifest,
@@ -226,7 +227,8 @@ def _install_on_usb(port, details):
                 or identity["address"] != details["address"]
                 or details["key_id"] not in identity["key_ids"]
                 or identity["state"] != "IDLE"):
-            raise RuntimeError("Room Node did not restart with the expected identity")
+            raise UsbDiagnosticError(
+                "IDENTITY_AFTER_RESTART_MISMATCH: Room Node did not restart with the expected identity")
         if details["stage"] == "STAGED":
             provisioning.issue_configuration(details["enrollment_id"],
                 actor_id=details["actor_id"],
@@ -240,14 +242,16 @@ def _install_on_usb(port, details):
                        + bytes.fromhex(challenge["nonce_hex"]))
             reply = node.readline().decode("ascii", errors="strict").strip()
             if not reply.startswith("EM1P|") or len(reply) != 69:
-                raise RuntimeError("Room Node did not return a valid radio credential proof")
+                raise UsbDiagnosticError(
+                    "RADIO_PROOF_UNAVAILABLE: Room Node did not return a valid radio credential proof")
             result = provisioning_verification.verify_proof(
                 details["device_id"], details["enrollment_id"],
                 challenge["challenge_id"], nonce_hex=challenge["nonce_hex"],
                 proof_hex=reply[5:], verifier_id="local-physical-usb",
                 secret_store=details["store"])
             if result.get("verified") is not True:
-                raise RuntimeError("Room Node radio credential verification failed")
+                raise UsbDiagnosticError(
+                    "RADIO_PROOF_REJECTED: Room Node radio credential verification failed")
 
 
 def install(device_id, port, *, actor_id):

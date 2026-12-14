@@ -1,4 +1,5 @@
 from flask import Blueprint
+from flask_jwt_extended import get_jwt_identity
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from api.authentication.validation import (
@@ -485,3 +486,23 @@ def delete_room(room_id):
         return service_error_response(error)
     except SQLAlchemyError as error:
         return database_error_response("room.deactivate", error)
+
+
+@room_management_bp.delete("/api/rooms/<int:room_id>/permanent")
+@room_management_bp.delete("/rooms/<int:room_id>/permanent")
+@limiter.limit(WRITE)
+@admin_required
+def permanently_delete_room(room_id):
+    """Permanently delete an unassigned room with no protected history."""
+    try:
+        room_service.permanently_delete_room(room_id, get_jwt_identity())
+        return success_response({"message": "Room permanently deleted", "room_id": room_id})
+    except ServiceError as error:
+        return service_error_response(error)
+    except IntegrityError as error:
+        return database_error_response(
+            "room.permanent_delete", error,
+            conflict_message="This room has related records and cannot be deleted",
+        )
+    except SQLAlchemyError as error:
+        return database_error_response("room.permanent_delete", error)

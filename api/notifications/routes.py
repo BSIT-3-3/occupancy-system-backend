@@ -6,6 +6,7 @@ from api.responses import database_error_response, error_response, success_respo
 from api.security import admin_required
 from database.extensions import limiter
 from services.notification.notifications import (
+    clear_notifications,
     count_unread_notifications,
     delete_notification,
     get_notification_api,
@@ -16,6 +17,33 @@ from services.notification.notifications import (
 from services.security.rate_limits import READ, WRITE
 
 notifications_bp = Blueprint("notifications", __name__, url_prefix="/api/notifications")
+
+
+@notifications_bp.delete("")
+@limiter.limit(WRITE)
+@admin_required
+def clear_all_notifications():
+    """Clear notification rows for all administrators, preserving source events.
+    ---
+    tags:
+      - Notifications
+    security:
+      - Bearer: []
+    responses:
+      200:
+        description: Number of notifications cleared and the last cleared ID
+      401:
+        description: Authentication required
+      403:
+        description: Administrator access required
+    """
+    try:
+        count, through_id = clear_notifications(user_id=int(get_jwt_identity()))
+        return success_response(
+            {"cleared_count": count, "cleared_through_id": through_id}
+        )
+    except SQLAlchemyError as error:
+        return database_error_response("notifications.clear_all", error)
 
 
 @notifications_bp.get("")

@@ -74,6 +74,53 @@ def test_manifest_directory_rejects_empty_and_symlink(tmp_path):
         physical_gateway._load_manifests(manifest_dir=tmp_path)
 
 
+@pytest.mark.parametrize(
+    ("controlled", "banner", "expected_reason"),
+    [
+        (True, b"HELLO|EM1|TX_DISABLED\n", "expected TX_READY, observed TX_DISABLED"),
+        (False, b"HELLO|EM1|TX_READY\n", "expected TX_DISABLED, observed TX_READY"),
+        (True, b"private-payload-must-stay-hidden\n", "observed other serial lines"),
+        (True, b"", "observed no banner"),
+    ],
+)
+def test_gateway_readiness_diagnostics_do_not_log_serial_payload(
+    monkeypatch, controlled, banner, expected_reason
+):
+    transports = []
+
+    class Transport:
+        def __init__(self, *, port, baudrate, timeout):
+            assert (port, baudrate, timeout) == ("TEST-PORT", 9600, 1)
+            self.closed = False
+            transports.append(self)
+
+        def readline(self):
+            return banner
+
+        def close(self):
+            self.closed = True
+
+    ticks = iter((0, 0, 11))
+    monkeypatch.setattr(physical_gateway, "SerialDuplexTransport", Transport)
+    monkeypatch.setattr(physical_gateway.time, "monotonic", lambda: next(ticks, 11))
+    with pytest.raises(RuntimeError) as failure:
+        physical_gateway._open_gateway("TEST-PORT", controlled=controlled)
+    reason = physical_gateway._safe_startup_reason(failure.value)
+    assert expected_reason in reason
+    assert "private-payload" not in reason
+    assert transports[0].closed is True
+
+
+def test_gateway_startup_reason_masks_unexpected_runtime_text():
+    assert physical_gateway._safe_startup_reason(
+        RuntimeError("credential secret must stay hidden")
+    ) == "RuntimeError"
+    assert physical_gateway._safe_startup_reason(RuntimeError(
+        "Gateway firmware readiness mismatch: expected TX_READY, "
+        "observed secret credential within 10 seconds (other_lines=1)"
+    )) == "RuntimeError"
+
+
 def test_physical_launcher_uses_one_serial_transport_and_all_devices(monkeypatch, tmp_path):
     _write_manifests(tmp_path, 2)
     opened = []
@@ -114,6 +161,21 @@ def test_physical_launcher_uses_one_serial_transport_and_all_devices(monkeypatch
                 for number in (1, 2)]
     assert {room: value["device_id"] for room, value in status_bridge.DEVICES.items()} == {
         "201": "TEST-1", "202": "TEST-2"}
+
+
+def test_launcher_stop_request_prevents_opening_serial_transport(monkeypatch, tmp_path):
+    _write_manifests(tmp_path, 2)
+    stop_file = tmp_path / "gateway-stop.request"
+    stop_file.write_text("stop", encoding="ascii")
+    monkeypatch.setattr(physical_gateway, "_backend_health", lambda _item: {})
+    monkeypatch.setattr(physical_gateway, "_administrator_session", lambda: object())
+    monkeypatch.setattr(physical_gateway, "_open_gateway",
+                        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                            AssertionError("Gateway serial should remain closed")))
+    monkeypatch.setattr(sys, "argv", ["physical_gateway", "--manifest-dir", str(tmp_path),
+                                  "--port", "TEST-PORT", "--run", "--stop-file",
+                                  str(stop_file)])
+    physical_gateway.main()
 
 
 def test_status_workers_keep_slow_room_independent_and_preserve_states(monkeypatch):

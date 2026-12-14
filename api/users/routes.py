@@ -1,4 +1,5 @@
 from flask import Blueprint
+from flask_jwt_extended import get_jwt_identity
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from api.authentication.validation import (
@@ -15,7 +16,7 @@ from api.responses import (
     unexpected_error_response,
 )
 from api.security import admin_required
-from database.extensions import limiter
+from database.extensions import db, limiter
 from services.authentication import user as user_service
 from services.errors import ServiceError
 from services.security.rate_limits import READ, WRITE
@@ -130,6 +131,7 @@ def update_user(user_id):
     try:
         user = user_service.update_user(existing_user, data)
     except ServiceError as error:
+        db.session.rollback()
         return service_error_response(error)
     except IntegrityError as error:
         return database_error_response(
@@ -150,6 +152,7 @@ def delete_user(user_id):
     try:
         user_service.delete_user(user_id)
     except ServiceError as error:
+        db.session.rollback()
         return service_error_response(error)
     except IntegrityError as error:
         return database_error_response(
@@ -159,3 +162,82 @@ def delete_user(user_id):
         return database_error_response("user.delete", error)
 
     return success_response({"message": "User deleted"}, 200)
+
+
+def _transition_account(user_id, action):
+    try:
+        user = user_service.transition_account(user_id, action, get_jwt_identity())
+        return success_response(user.to_dict())
+    except ServiceError as error:
+        db.session.rollback()
+        return service_error_response(error)
+    except SQLAlchemyError as error:
+        return database_error_response("user." + action, error)
+
+
+@users_bp.post("/users/<int:user_id>/approve")
+@limiter.limit(WRITE)
+@admin_required
+def approve_user(user_id):
+    """Approve a pending registration and grant ADMIN access.
+    ---
+    tags: [Users]
+    responses:
+      200: {description: Account approved}
+      401: {description: Authentication required}
+      403: {description: Administrator access required}
+      404: {description: User not found}
+      409: {description: Account is no longer pending}
+    """
+    return _transition_account(user_id, "approve")
+
+
+@users_bp.post("/users/<int:user_id>/reject")
+@limiter.limit(WRITE)
+@admin_required
+def reject_user(user_id):
+    """Reject a pending registration.
+    ---
+    tags: [Users]
+    responses:
+      200: {description: Registration rejected}
+      401: {description: Authentication required}
+      403: {description: Administrator access required}
+      404: {description: User not found}
+      409: {description: Account is no longer pending}
+    """
+    return _transition_account(user_id, "reject")
+
+
+@users_bp.post("/users/<int:user_id>/activate")
+@limiter.limit(WRITE)
+@admin_required
+def activate_user(user_id):
+    """Reactivate an inactive administrator.
+    ---
+    tags: [Users]
+    responses:
+      200: {description: Account activated}
+      401: {description: Authentication required}
+      403: {description: Administrator access required}
+      404: {description: User not found}
+      409: {description: Account is not an inactive administrator}
+    """
+    return _transition_account(user_id, "activate")
+
+
+@users_bp.post("/users/<int:user_id>/deactivate")
+@limiter.limit(WRITE)
+@admin_required
+def deactivate_user(user_id):
+    """Deactivate an administrator and revoke sessions.
+    ---
+    tags: [Users]
+    responses:
+      200: {description: Account deactivated}
+      401: {description: Authentication required}
+      403: {description: Administrator access required}
+      404: {description: User not found}
+      409: {description: Account is ineligible or is the last active administrator}
+    """
+    return _transition_account(user_id, "deactivate")

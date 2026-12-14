@@ -1,7 +1,8 @@
 """Run one Gateway Bridge for provisioned physical Room Nodes.
 
-Run on the Gateway laptop over an authenticated SSH loopback tunnel to the
-original backend laptop. The transferred manifest holds an HTTP key only.
+Run on the backend computer over loopback, or over an authenticated SSH
+loopback tunnel when the Gateway is on another computer. A Gateway manifest
+holds an HTTP key only.
 Physical EM1 downlink needs independent backend, host, and firmware gates.
 """
 
@@ -13,6 +14,8 @@ import json
 import logging
 import os
 import queue
+import re
+import sys
 import threading
 import time
 from pathlib import Path
@@ -303,11 +306,37 @@ def _open_gateway(port, *, controlled):
     transport = SerialDuplexTransport(port=port, baudrate=9600, timeout=1)
     expected = b"HELLO|EM1|TX_READY" if controlled else b"HELLO|EM1|TX_DISABLED"
     deadline = time.monotonic() + 10
+    observed_mode = None
+    other_lines = 0
     while time.monotonic() < deadline:
-        if transport.readline().strip() == expected:
+        line = transport.readline().strip()
+        if line == expected:
             return transport
+        if line in (b"HELLO|EM1|TX_READY", b"HELLO|EM1|TX_DISABLED"):
+            observed_mode = line.rsplit(b"|", 1)[-1].decode("ascii")
+        elif line:
+            other_lines = min(other_lines + 1, 99)
     transport.close()
-    raise RuntimeError("Gateway firmware readiness does not match the selected test mode")
+    expected_mode = "TX_READY" if controlled else "TX_DISABLED"
+    observed = observed_mode or ("other serial lines" if other_lines else "no banner")
+    raise RuntimeError(
+        f"Gateway firmware readiness mismatch: expected {expected_mode}, "
+        f"observed {observed} within 10 seconds (other_lines={other_lines})"
+    )
+
+
+def _safe_startup_reason(error):
+    """Expose only messages produced from fixed, nonsecret readiness states."""
+    if isinstance(error, RuntimeError):
+        message = str(error)
+        if (message == "Gateway administrator session expired; restart and sign in"
+                or re.fullmatch(
+                    r"Gateway firmware readiness mismatch: expected TX_(?:READY|DISABLED), "
+                    r"observed (?:TX_READY|TX_DISABLED|other serial lines|no banner) "
+                    r"within 10 seconds \(other_lines=(?:[0-9]|[1-9][0-9])\)",
+                    message)):
+            return message
+    return type(error).__name__
 
 
 def main():
@@ -316,10 +345,14 @@ def main():
     source.add_argument("--manifest", type=Path)
     source.add_argument("--manifest-dir", type=Path,
                         help="Private folder containing physical-gateway-*.json files")
-    parser.add_argument("--port", help="Gateway USB serial port, e.g. /dev/ttyUSB0")
+    parser.add_argument("--port", help="Gateway USB serial port, e.g. COM19 or /dev/ttyUSB0")
     parser.add_argument("--verify-http", action="store_true")
     parser.add_argument("--run", action="store_true")
     parser.add_argument("--controlled-em1-test", action="store_true")
+    parser.add_argument("--log-file", type=Path,
+                        help="Append non-secret Gateway diagnostics to this file")
+    parser.add_argument("--stop-file", type=Path,
+                        help="Exit cleanly when this launcher-owned file appears")
     args = parser.parse_args()
     if args.manifest is None and args.manifest_dir is None:
         args.manifest_dir = Path(os.getenv("PHYSICAL_GATEWAY_MANIFEST_DIR",
@@ -353,7 +386,11 @@ def main():
         if not args.run:
             return
     if args.run:
-        logging.basicConfig(level=logging.INFO,
+        handlers = [logging.StreamHandler(sys.stderr)]
+        if args.log_file is not None:
+            args.log_file.parent.mkdir(parents=True, exist_ok=True)
+            handlers.append(logging.FileHandler(args.log_file, encoding="utf-8"))
+        logging.basicConfig(level=logging.INFO, handlers=handlers, force=True,
                             format="%(levelname)s %(name)s: %(message)s")
         logging.getLogger(__name__).info(
             "Gateway manifest source=%s configured_nodes=%d",
@@ -365,6 +402,9 @@ def main():
         status_bridge.HEARTBEAT_API_URL = BASE_URL + "/api/gateway/devices"
         startup_error = None
         while True:
+            if args.stop_file is not None and args.stop_file.exists():
+                logging.getLogger(__name__).info("Gateway Bridge stopping by launcher request")
+                return
             try:
                 _refresh_administrator_session(session)
                 latest = _load_manifests(manifest=args.manifest,
@@ -382,7 +422,7 @@ def main():
                 transport = _open_gateway(args.port, controlled=args.controlled_em1_test)
             except (OSError, ValueError, RuntimeError, KeyError,
                     requests.RequestException) as error:
-                reason = type(error).__name__
+                reason = _safe_startup_reason(error)
                 if reason != startup_error:
                     logging.getLogger(__name__).warning(
                         "Waiting for Gateway USB and backend readiness port=%s reason=%s",
@@ -416,6 +456,9 @@ def main():
                 last_presence_report = time.monotonic()
                 deferred_changes = set()
                 while not runtime.stop_event.wait(3):
+                    if args.stop_file is not None and args.stop_file.exists():
+                        logging.getLogger(__name__).info("Gateway Bridge stopping by launcher request")
+                        return
                     try:
                         _refresh_administrator_session(session)
                         latest = _load_manifests(manifest=args.manifest,
