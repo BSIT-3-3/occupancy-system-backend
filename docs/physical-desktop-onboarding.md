@@ -64,10 +64,33 @@ manifest is rejected. An unprovisioned Arduino has no hardware-unique
 cryptographic identity, so the administrator must still verify the selected
 USB port and physical node before installation.
 
-The previous two-computer arrangement remains available: run the USB step on
-the backend laptop and securely transfer the resulting private manifest to the
-Gateway laptop. Automatic transfer and hot reload work when the Gateway Bridge
-can read the same local manifest directory.
+The two-computer arrangement remains available. Use the explicit remote USB
+mode below when the Room Node is connected to the Gateway laptop. The Bridge
+reads the manifest created in that laptop's private `.simulator` directory.
+
+## Remote manual USB setup over SSH
+
+When the Room Node USB port is available only on the Linux Gateway laptop, keep
+PostgreSQL and the private enrollment store on the backend laptop. Set
+`EM1_REMOTE_USB_PROVISIONING_ENABLED=1` in the backend laptop's development
+`.env` alongside `EM1_PHYSICAL_TEST_PREP_ENABLED=1`, then restart `server.py`.
+This separate gate is off by default and only exposes staged physical material
+to a logged-in administrator through the loopback endpoint. The response is
+marked `no-store`, access is audited, and secrets must stay within the SSH
+tunnel, process memory, and the Room Node USB link.
+
+Keep an SSH local forward from the Linux laptop to backend port 5000, for
+example `ssh -N -L 5000:127.0.0.1:5000 USER@BACKEND_LAPTOP`.
+With the Linux checkout updated and the staged enrollment already created,
+run `python -m tools.provision_physical_node --remote-usb --database-name dbrooms
+--device-id DEV013 --port /dev/ttyUSB0 --manifest
+.simulator/physical-gateway-DEV013.json` from the backend repository root on
+Linux. The CLI checks the expected database name and backend pairing, prompts
+for the existing administrator login, installs and proves the credential over
+USB, and creates the private manifest locally. The Gateway Bridge can then
+verify HTTP possession and discover the node; activate it in Device Management
+only after both proofs succeed. Laptop 2 does not need PostgreSQL or its
+database credentials. Disable the remote gate after supervised USB setup.
 
 Existing DEV011 was created by the first Desktop USB installer under a private
 hashed filename. That file is valid and remains in place. New device IDs made

@@ -17,6 +17,7 @@ from sqlalchemy import select
 from database.extensions import db
 from database.models.device_provisioning import DeviceEnrollment
 from database.models.room_device import RoomDevice
+from services.activity_log.logs import add_log
 from services.device import provisioning, provisioning_verification
 from services.device.physical_usb import (
     _query,
@@ -147,6 +148,55 @@ def ensure_gateway_manifest(device_id, *, actor_id):
         _write_private_manifest(path, manifest)
     db.session.rollback()
     return read_connection_status(device_id, actor_id=actor_id)
+
+
+def remote_usb_material(device_id, *, actor_id):
+    """Disclose staged material only over an explicitly gated admin SSH loopback.
+
+    This development-only operation is audited. It never writes credentials to
+    the response logs or database; callers must keep the material in memory.
+    """
+    require_administrator(actor_id)
+    device = db.session.get(RoomDevice, device_id)
+    enrollment = db.session.scalar(select(DeviceEnrollment).where(
+        DeviceEnrollment.device_id == device_id,
+        DeviceEnrollment.device_kind == "PHYSICAL").order_by(
+            DeviceEnrollment.enrollment_id.desc()).limit(1))
+    if device is None or enrollment is None:
+        raise NotFoundError("Physical Room Node setup was not found")
+    if enrollment.stage not in ("STAGED", "CONFIGURATION_ISSUED"):
+        raise ConflictError("A staged physical enrollment is required")
+    check_exposure(device.room_id, device.device_id)
+    store = DirectoryEnrollmentSecrets(current_app.config["DEVICE_PROVISIONING_SECRET_DIR"])
+    material = store.get(enrollment.secret_ref)
+    if material is None:
+        raise ConflictError("Staged Room Node credentials are unavailable")
+    prior = db.session.scalar(select(DeviceEnrollment).where(
+        DeviceEnrollment.device_id == device_id,
+        DeviceEnrollment.stage == "ACTIVE").order_by(
+            DeviceEnrollment.enrollment_id.desc()).limit(1))
+    old = store.get(prior.secret_ref) if prior and enrollment.action == "ROTATE" else None
+    if prior and enrollment.action == "ROTATE" and old is None:
+        raise ConflictError("Previous radio credential is unavailable")
+    paired = _paired_manifest(device, enrollment, material)
+    result = {"enrollment_id": enrollment.enrollment_id,
+              "device_id": device_id, "room_id": device.room_id,
+              "room_number": device.room.room_number,
+              "address": enrollment.radio_address,
+              "key_id": enrollment.radio_key_id,
+              "radio_key_hex": material.radio_key.hex(),
+              "http_key": material.http_key,
+              "previous_key_id": prior.radio_key_id if old else 0,
+              "previous_radio_key_hex": old.radio_key.hex() if old else None,
+              "stage": enrollment.stage,
+              "database_identity": paired["database_identity"],
+              "agent_sha256": paired["agent_sha256"]}
+    add_log(category="AUDIT", event_type="DEVICE_REMOTE_USB_MATERIAL_ACCESSED",
+            source_key=f"remote_usb:{enrollment.enrollment_id}:{time.time_ns()}",
+            actor_id=str(actor_id), device_id=device_id,
+            resource_type="device_enrollment", resource_id=str(enrollment.enrollment_id))
+    db.session.commit()
+    return result
 
 
 def _install_on_usb(port, details):

@@ -39,6 +39,59 @@ def test_local_usb_routes_are_admin_gated_and_do_not_return_secrets(
     assert "key" not in str(installed.json).lower()
 
 
+def test_remote_usb_material_requires_separate_gate_and_loopback(
+        app, client, unauthenticated_client, monkeypatch):
+    path = "/devices/TEST-NODE/physical-remote-usb-material"
+    app.config.update(DEVICE_PROVISIONING_API_ENABLED=True,
+                      EM1_PHYSICAL_TEST_PREP_ENABLED=True)
+    monkeypatch.setattr("api.device_management.physical_onboarding_routes._database_identity",
+                        lambda: {"database": "isolated"})
+    assert unauthenticated_client.post(path, json={}).status_code == 401
+    assert client.post(path, json={}).status_code == 503
+    app.config["EM1_REMOTE_USB_PROVISIONING_ENABLED"] = True
+    assert client.post(path, json={}, environ_overrides={
+        "REMOTE_ADDR": "192.0.2.8"}).status_code == 403
+    assert client.post(path, json={"unexpected": True}).status_code == 400
+    monkeypatch.setattr(physical_onboarding, "remote_usb_material",
+                        lambda device_id, *, actor_id: {"device_id": device_id,
+                            "radio_key_hex": "a" * 64})
+    response = client.post(path, json={})
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_remote_usb_material_matches_staged_enrollment_without_logging_keys(
+        app, client, tmp_path, monkeypatch):
+    _device(app, "REMOTE-USB-1")
+    _enable(app, tmp_path)
+    app.config.update(EM1_PHYSICAL_TEST_PREP_ENABLED=True,
+                      EM1_REMOTE_USB_PROVISIONING_ENABLED=True,
+                      EM1_DEV_AGENT_SECRET="a" * 64)
+    monkeypatch.setattr("api.device_management.physical_onboarding_routes._database_identity",
+                        lambda: {"database": "isolated", "port": 5432})
+    monkeypatch.setattr(physical_onboarding, "_database_identity",
+                        lambda: {"database": "isolated", "port": 5432})
+    started = client.post("/devices/REMOTE-USB-1/enrollments",
+        json={"device_kind": "PHYSICAL"},
+        headers={"Idempotency-Key": "remote-usb-test"})
+    assert started.status_code == 200
+    path = "/devices/REMOTE-USB-1/physical-remote-usb-material"
+    result = client.post(path, json={})
+    assert result.status_code == 200
+    assert result.json["enrollment_id"] == started.json["enrollment_id"]
+    assert len(result.json["radio_key_hex"]) == 64
+    assert len(result.json["http_key"]) >= 40
+    assert result.headers["Cache-Control"] == "no-store"
+    with app.app_context():
+        from database.extensions import db
+        from database.models.activity_log import ActivityLog
+        logs = db.session.query(ActivityLog).filter_by(
+            event_type="DEVICE_REMOTE_USB_MATERIAL_ACCESSED").all()
+        assert len(logs) == 1
+        assert result.json["radio_key_hex"] not in str(logs[0].details)
+        assert result.json["http_key"] not in str(logs[0].details)
+
+
 def test_staged_device_install_creates_private_manifest_only_after_radio_proof(
         app, client, tmp_path, monkeypatch):
     _device(app, "LOCAL-USB-1")

@@ -57,6 +57,8 @@ def configure_app(app):
         return jsonify({"mode": "development_simulation_dynamic",
                         "database_identity": identity,
                         "agent_sha256": fingerprint,
+                        "physical_test_prep_enabled":
+                            app.config.get("EM1_PHYSICAL_TEST_PREP_ENABLED") is True,
                         "physical_test_transmit_enabled":
                             app.config.get("EM1_PHYSICAL_TEST_TRANSMIT_ENABLED") is True})
 

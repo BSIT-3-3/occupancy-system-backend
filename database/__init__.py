@@ -61,6 +61,9 @@ def create_app(config_override=None):
     app.config["EM1_PHYSICAL_TEST_PREP_ENABLED"] = (
         os.getenv("EM1_PHYSICAL_TEST_PREP_ENABLED", "0") == "1"
     )
+    app.config["EM1_REMOTE_USB_PROVISIONING_ENABLED"] = (
+        os.getenv("EM1_REMOTE_USB_PROVISIONING_ENABLED", "0") == "1"
+    )
     app.config["EM1_PHYSICAL_TEST_TRANSMIT_ENABLED"] = (
         os.getenv("EM1_PHYSICAL_TEST_TRANSMIT_ENABLED", "0") == "1"
     )

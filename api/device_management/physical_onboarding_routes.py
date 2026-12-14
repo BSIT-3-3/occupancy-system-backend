@@ -93,6 +93,38 @@ def physical_usb_install(device_id):
         return error_response("USB setup failed. Check the selected Room Node, cable, and firmware, then retry the same setup.", 409)
 
 
+@device_management_bp.post("/devices/<device_id>/physical-remote-usb-material")
+@limiter.limit("6 per minute")
+@admin_required
+def physical_remote_usb_material(device_id):
+    """Issue staged USB material for supervised installation over an SSH tunnel.
+    ---
+    tags: [Device Management Provisioning]
+    security: [{Bearer: []}]
+    parameters: [{in: path, name: device_id, type: string, required: true}]
+    responses:
+      200: {description: Private staged USB material; no-store; development only}
+      403: {description: Administrator and loopback required}
+      409: {description: Enrollment or exposure conflict}
+      503: {description: Remote USB provisioning disabled}
+    """
+    blocked = _local_setup_enabled()
+    if blocked:
+        return blocked
+    if current_app.config.get("EM1_REMOTE_USB_PROVISIONING_ENABLED") is not True:
+        return error_response("Remote USB provisioning is disabled", 503)
+    if request.get_json(silent=True) != {}:
+        return error_response("Empty JSON object required", 400)
+    try:
+        response = current_app.make_response(success_response(
+            physical_onboarding.remote_usb_material(
+                device_id, actor_id=int(get_jwt_identity()))))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    except ServiceError as error:
+        return service_error_response(error)
+
+
 @device_management_bp.post("/devices/physical-gateway/presence")
 @limiter.limit(WRITE)
 @admin_required
