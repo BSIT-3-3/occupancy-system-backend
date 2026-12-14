@@ -24,6 +24,7 @@ from services.device.physical_usb import (
     _serial_port,
     _write_private_manifest,
     build_config,
+    require_install_ack,
 )
 from services.device.provisioning_secrets import DirectoryEnrollmentSecrets
 from services.emergency_command.eligibility import check_exposure, require_administrator
@@ -217,8 +218,7 @@ def _install_on_usb(port, details):
                 address=details["address"], key_id=details["key_id"],
                 radio_key=details["radio_key"])
             node.write(b"EM1I" + payload)
-            if node.readline().strip() != b"EM1I|OK":
-                raise RuntimeError("Room Node rejected USB configuration")
+            require_install_ack(node.readline())
     with _serial_port(port) as node:
         identity = _query(node)
         if (identity is None or identity["device_id"] != details["device_id"]

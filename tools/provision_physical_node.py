@@ -23,6 +23,7 @@ from services.device.physical_usb import (
     _serial_port,
     _write_private_manifest,
     build_config,
+    require_install_ack,
 )
 from services.device.provisioning_secrets import DirectoryEnrollmentSecrets
 from services.emergency_command.eligibility import check_exposure, require_administrator
@@ -126,8 +127,10 @@ def main():
                 previous_key_id=details["previous_key_id"],
                 previous_radio_key=details["previous_radio_key"])
             node.write(b"EM1I" + payload)
-            if node.readline().strip() != b"EM1I|OK":
-                raise SystemExit("Room Node rejected configuration; no backend issuance was recorded")
+            try:
+                require_install_ack(node.readline())
+            except RuntimeError as error:
+                raise SystemExit(str(error)) from error
     with _serial_port(args.port) as node:
         identity = _query(node)
         if (identity is None or identity["device_id"] != args.device_id

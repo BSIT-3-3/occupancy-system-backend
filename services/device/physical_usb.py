@@ -15,6 +15,13 @@ import serial
 from services.device.provisioning_secrets import DirectoryEnrollmentSecrets
 
 CONFIG_FORMAT = "<4sBIH21s12sB32sB32sH"
+_INSTALL_FAILURES = {
+    b"EM1I|INVALID": "INVALID: incomplete or invalid configuration frame",
+    b"EM1I|CONFLICT": "CONFLICT: existing node identity, generation, or emergency state conflicts",
+    b"EM1I|RECOVERY_REQUIRED":
+        "RECOVERY_REQUIRED: EEPROM emergency state is not blank or generation is invalid",
+    b"EM1I|WRITE_FAILED": "WRITE_FAILED: EEPROM verification failed",
+}
 
 
 def crc16(data):
@@ -90,6 +97,17 @@ def _serial_port(port):
     connection = serial.Serial(port=port, baudrate=9600, timeout=3, write_timeout=3)
     time.sleep(2.5)  # A Nano normally resets when the USB serial port opens.
     return connection
+
+
+def require_install_ack(reply):
+    """Report only documented firmware status codes, never arbitrary serial data."""
+    status = reply.strip()
+    if status == b"EM1I|OK":
+        return
+    reason = _INSTALL_FAILURES.get(status)
+    if reason is None:
+        reason = "NO_VALID_REPLY: timeout, unexpected firmware response, or serial framing error"
+    raise RuntimeError(f"Room Node rejected configuration: {reason}; no backend issuance was recorded")
 
 
 def _write_private_manifest(path, data):

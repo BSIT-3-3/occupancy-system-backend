@@ -43,7 +43,8 @@ def test_remote_usb_material_requires_separate_gate_and_loopback(
         app, client, unauthenticated_client, monkeypatch):
     path = "/devices/TEST-NODE/physical-remote-usb-material"
     app.config.update(DEVICE_PROVISIONING_API_ENABLED=True,
-                      EM1_PHYSICAL_TEST_PREP_ENABLED=True)
+                      EM1_PHYSICAL_TEST_PREP_ENABLED=True,
+                      EM1_REMOTE_USB_PROVISIONING_ENABLED=False)
     monkeypatch.setattr("api.device_management.physical_onboarding_routes._database_identity",
                         lambda: {"database": "isolated"})
     assert unauthenticated_client.post(path, json={}).status_code == 401

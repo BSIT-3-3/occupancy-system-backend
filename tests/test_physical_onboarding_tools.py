@@ -6,7 +6,13 @@ import sys
 
 import pytest
 
-from services.device.physical_usb import CONFIG_FORMAT, _query, build_config, crc16
+from services.device.physical_usb import (
+    CONFIG_FORMAT,
+    _query,
+    build_config,
+    crc16,
+    require_install_ack,
+)
 from tools.physical_gateway import _load_manifest
 
 
@@ -53,6 +59,22 @@ def test_usb_config_rotation_and_invalid_inputs():
     with pytest.raises(ValueError):
         build_config(generation=1, device_id="TOO-LONG-IDENTITY-1234",
                      room_number="101", address=1, key_id=1, radio_key=b"A" * 32)
+
+
+@pytest.mark.parametrize("status,reason", [
+    (b"EM1I|INVALID", "INVALID"),
+    (b"EM1I|CONFLICT", "CONFLICT"),
+    (b"EM1I|RECOVERY_REQUIRED", "RECOVERY_REQUIRED"),
+    (b"EM1I|WRITE_FAILED", "WRITE_FAILED"),
+    (b"", "NO_VALID_REPLY"),
+    (b"secret-material", "NO_VALID_REPLY"),
+])
+def test_usb_install_reports_only_known_firmware_codes(status, reason):
+    with pytest.raises(RuntimeError, match=reason) as error:
+        require_install_ack(status)
+    assert b"secret-material".decode() not in str(error.value)
+    assert "no backend issuance was recorded" in str(error.value)
+    assert require_install_ack(b"EM1I|OK\r\n") is None
 
 
 def test_gateway_manifest_rejects_radio_keys(tmp_path):
