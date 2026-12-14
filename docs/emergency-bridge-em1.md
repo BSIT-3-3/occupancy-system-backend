@@ -27,7 +27,7 @@ authentication and state transitions remain backend/node responsibilities.
 One reader thread classifies bounded lines. A status worker handles legacy
 `RX|STATUS`; a response worker forwards EM1 node responses and TX reports;
 one writer thread serializes all outbound frames. There is one polling thread
-per provisioned device, at most five. Polling also has a per-device nonblocking
+per provisioned device. Polling also has a per-device nonblocking
 lock, so an external call cannot overlap its device's poll. Status, response and
 writer queues are bounded at 32, 64 and 16 entries respectively. Queue
 overflow is dropped rather than expanding memory; unresolved backend commands
@@ -49,7 +49,7 @@ A successful write is not evidence of radio delivery.
 The production entry point keeps `em1_enabled=False`. EM1 testing requires
 constructing an `EmergencyBridge` with an **injected fake duplex transport**, a
 `GatewayHttpClient` pointed at an isolated test backend, and an explicit list
-of at most five `BridgeDevice(device_id, device_key, radio_address)` records.
+of distinct `BridgeDevice(device_id, device_key, radio_address)` records.
 Device IDs and radio addresses must be unique. Each HTTP request uses the
 corresponding device's `X-Device-Key`; the Bridge does not use a shared Gateway
 credential. Backend testing must enable `TESTING` and

@@ -1,4 +1,4 @@
-"""Run one Gateway Bridge for up to five provisioned physical Room Nodes.
+"""Run one Gateway Bridge for provisioned physical Room Nodes.
 
 Run on the Gateway laptop over an authenticated SSH loopback tunnel to the
 original backend laptop. The transferred manifest holds an HTTP key only.
@@ -60,9 +60,8 @@ def _load_manifests(*, manifest=None, manifest_dir=None, allow_empty=False):
         if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
             raise ValueError("Private Gateway manifest directory is unavailable")
         paths = sorted(directory.glob("physical-gateway-*.json")) if directory.exists() else []
-    if not (allow_empty and manifest_dir is not None and not paths) \
-            and not 1 <= len(paths) <= 5:
-        raise ValueError("Gateway requires one to five private device manifests")
+    if not paths and not (allow_empty and manifest_dir is not None):
+        raise ValueError("Gateway requires at least one private device manifest")
     manifests = [_load_manifest(path) for path in paths]
     for field in ("device_id", "room_id", "room_number", "radio_address",
                   "enrollment_id", "http_key"):
@@ -287,8 +286,6 @@ def _discover(manifests, session, health, runtime, dispatcher, deferred_changes=
                                   manifest["radio_address"])
             with runtime.lock:
                 current = list(runtime.devices.values())
-            if len(current) >= 5:
-                raise RuntimeError("Gateway supports at most five active Room Nodes")
             dispatcher.add_room(manifest["room_number"])
             runtime.refresh_devices(current + [device])
             status_bridge.DEVICES[manifest["room_number"]] = {

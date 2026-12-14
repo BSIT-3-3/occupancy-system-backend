@@ -191,8 +191,8 @@ class SimulatedGateway:
 
     def __init__(self, nodes, *, clock=time.monotonic, delay=0):
         self.nodes = {node.address: node for node in nodes}
-        if len(self.nodes) != len(nodes) or len(nodes) > 5:
-            raise ValueError("At most five distinct radio addresses are required")
+        if len(self.nodes) != len(nodes):
+            raise ValueError("Distinct radio addresses are required")
         self.clock, self.delay = clock, delay
         self.lock = threading.RLock()
         self.lines, self.sequence = [], 0
@@ -203,8 +203,8 @@ class SimulatedGateway:
 
     def refresh_nodes(self, nodes):
         """Replace routing without discarding queued serial responses or node state."""
-        if len(nodes) > 5 or len({node.address for node in nodes}) != len(nodes):
-            raise ValueError("At most five distinct simulated radio addresses are supported")
+        if len({node.address for node in nodes}) != len(nodes):
+            raise ValueError("Distinct simulated radio addresses are required")
         with self.lock:
             self.nodes = {node.address: node for node in nodes}
 

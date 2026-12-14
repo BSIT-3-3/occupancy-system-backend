@@ -250,7 +250,6 @@ def get_provisioning_capabilities():
     enabled = current_app.config.get("DEVICE_PROVISIONING_API_ENABLED") is True
     return success_response({"enabled": enabled,
                              "new_device_status": "PENDING" if enabled else "REGISTERED",
-                             "simulated_capacity": 5,
                              "physical_activation_enabled": (
                                  current_app.config.get("EM1_PHYSICAL_TEST_PREP_ENABLED") is True)})
 

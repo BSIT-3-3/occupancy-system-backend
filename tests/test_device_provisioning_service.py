@@ -289,7 +289,7 @@ def test_physical_nano_identity_rejected_before_staging(app, device_pair):
         assert db.session.scalar(select(db.func.count()).select_from(DeviceEnrollment)) == 0
 
 
-def test_simulated_enrollment_respects_five_node_capacity(app, device_pair):
+def test_simulated_enrollment_supports_more_than_five_nodes(app, device_pair):
     actor, _, _, store = device_pair
     with app.app_context():
         for number in range(3, 7):
@@ -303,5 +303,5 @@ def test_simulated_enrollment_respects_five_node_capacity(app, device_pair):
         db.session.commit()
         for number in range(1, 6):
             _begin(actor, store, device=f"PROV-D{number}", key=f"capacity-{number}")
-        with pytest.raises(ConflictError, match="Five Room Nodes"):
-            _begin(actor, store, device="PROV-D6", key="capacity-six")
+        sixth = _begin(actor, store, device="PROV-D6", key="capacity-six")
+        assert sixth["device_id"] == "PROV-D6"

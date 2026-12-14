@@ -31,8 +31,9 @@ node file is named by a hash of its device ID and validates its stored identity
 and radio address on restart. A manifest-wide hash no longer invalidates
 existing state when another device is added. Boot epoch, command deduplication,
 STOP tombstones, active alert, and pending reports remain in the node file.
-The five-node limit is checked by the provisioning service, discovery endpoint,
-runtime, Gateway, and Bridge. A capacity or pairing mismatch fails visibly.
+There is no fixed five-node provisioning limit. Discovery, runtime, Gateway,
+and Bridge validate distinct identities and backend pairing. Practical shared
+radio capacity requires hardware verification.
 
 The isolated test harness remains available for regression testing. The
 previous static manifest mode has been removed. Dynamic mode does not use physical serial

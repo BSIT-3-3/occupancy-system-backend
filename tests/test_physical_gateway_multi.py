@@ -25,7 +25,7 @@ def _write_manifests(directory, count):
         path.write_text(json.dumps(_manifest(number)), encoding="utf-8")
 
 
-@pytest.mark.parametrize("count", [2, 5])
+@pytest.mark.parametrize("count", [2, 5, 6, 12])
 def test_manifest_directory_loads_distinct_devices(count, tmp_path):
     _write_manifests(tmp_path, count)
     loaded = physical_gateway._load_manifests(manifest_dir=tmp_path)
@@ -47,7 +47,7 @@ def test_manifest_directory_rejects_conflicts(field, tmp_path):
         physical_gateway._load_manifests(manifest_dir=tmp_path)
 
 
-def test_manifest_directory_rejects_wrong_backend_and_excess_devices(tmp_path):
+def test_manifest_directory_rejects_wrong_backend_and_loads_more_devices(tmp_path):
     _write_manifests(tmp_path, 2)
     second_path = tmp_path / "physical-gateway-TEST-2.json"
     second = json.loads(second_path.read_text(encoding="utf-8"))
@@ -57,12 +57,11 @@ def test_manifest_directory_rejects_wrong_backend_and_excess_devices(tmp_path):
         physical_gateway._load_manifests(manifest_dir=tmp_path)
     second_path.write_text(json.dumps(_manifest(2)), encoding="utf-8")
     _write_manifests(tmp_path, 6)
-    with pytest.raises(ValueError, match="one to five"):
-        physical_gateway._load_manifests(manifest_dir=tmp_path)
+    assert len(physical_gateway._load_manifests(manifest_dir=tmp_path)) == 6
 
 
 def test_manifest_directory_rejects_empty_and_symlink(tmp_path):
-    with pytest.raises(ValueError, match="one to five"):
+    with pytest.raises(ValueError, match="at least one"):
         physical_gateway._load_manifests(manifest_dir=tmp_path)
     actual = tmp_path / "physical-gateway-TEST-1.json"
     actual.write_text(json.dumps(_manifest(1)), encoding="utf-8")

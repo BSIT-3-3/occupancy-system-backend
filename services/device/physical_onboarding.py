@@ -18,16 +18,16 @@ from database.extensions import db
 from database.models.device_provisioning import DeviceEnrollment
 from database.models.room_device import RoomDevice
 from services.device import provisioning, provisioning_verification
-from services.device.provisioning_secrets import DirectoryEnrollmentSecrets
-from services.emergency_command.eligibility import check_exposure, require_administrator
-from services.errors import ConflictError, InvalidReferenceError, NotFoundError
-from simulation.development import _database_identity
-from tools.provision_physical_node import (
+from services.device.physical_usb import (
     _query,
     _serial_port,
     _write_private_manifest,
     build_config,
 )
+from services.device.provisioning_secrets import DirectoryEnrollmentSecrets
+from services.emergency_command.eligibility import check_exposure, require_administrator
+from services.errors import ConflictError, InvalidReferenceError, NotFoundError
+from simulation.development import _database_identity
 
 _usb_lock = threading.Lock()
 _gateway_presence_lock = threading.Lock()
@@ -110,7 +110,7 @@ def _active_setup(device_id, actor_id):
 
 def record_gateway_presence(device_ids, *, actor_id):
     require_administrator(actor_id)
-    if (not isinstance(device_ids, list) or len(device_ids) > 5 or
+    if (not isinstance(device_ids, list) or
             any(not isinstance(value, str) or not value or len(value) > 20
                 for value in device_ids) or len(set(device_ids)) != len(device_ids)):
         raise InvalidReferenceError("Invalid Gateway device report")

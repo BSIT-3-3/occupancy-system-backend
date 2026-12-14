@@ -43,7 +43,7 @@ requires verified STOP before releasing the reservation.
    into a private folder on the Gateway laptop. It contains the HTTP key.
    Keep it out of Git, chat, email, and shared directories.
    For multiple nodes, place their `physical-gateway-DEVICE-ID.json` manifests
-   in the same private folder. The Gateway process loads one to five manifests,
+   in the same private folder. The Gateway process loads provisioned manifests,
    rejects duplicate device, room, radio address, enrollment, or HTTP key
    mappings, and requires every manifest to match the same backend identity.
    Restrict the folder to the Gateway user (`chmod 700` for the folder and

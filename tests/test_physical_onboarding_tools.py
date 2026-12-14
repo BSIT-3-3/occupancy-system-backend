@@ -1,11 +1,35 @@
 """USB configuration format and Gateway manifest gates without real hardware."""
 
 import struct
+import subprocess
+import sys
 
 import pytest
 
+from services.device.physical_usb import CONFIG_FORMAT, _query, build_config, crc16
 from tools.physical_gateway import _load_manifest
-from tools.provision_physical_node import CONFIG_FORMAT, _query, build_config, crc16
+
+
+def test_manual_cli_starts_in_fresh_interpreter_without_side_effects():
+    result = subprocess.run(
+        [sys.executable, "-m", "tools.provision_physical_node", "--help"],
+        capture_output=True, text=True, timeout=15, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--device-id" in result.stdout and "--manifest" in result.stdout
+
+
+def test_backend_imports_in_fresh_interpreter_without_side_effects():
+    result = subprocess.run(
+        [sys.executable, "-c", ("from database import create_app; "
+         "from api import register_blueprints; "
+         "app = create_app(); register_blueprints(app); "
+         "assert 'device_management' in app.blueprints; "
+         "assert any(rule.rule == '/devices/<device_id>/physical-usb-install' "
+         "for rule in app.url_map.iter_rules())")],
+        capture_output=True, text=True, timeout=15, check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_usb_config_matches_packed_nano_layout():

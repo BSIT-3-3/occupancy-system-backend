@@ -374,7 +374,7 @@ def test_unresponsive_node_does_not_block_other_node_delivery(setup_em1):
         runtime.stop()
 
 
-def test_five_devices_have_independent_pollers_on_one_transport():
+def test_seven_devices_have_independent_pollers_on_one_transport():
     class EmptyApi:
         def __init__(self):
             self.calls = queue.Queue()
@@ -387,15 +387,15 @@ def test_five_devices_have_independent_pollers_on_one_transport():
     runtime = EmergencyBridge(
         transport=transport,
         devices=[BridgeDevice(f"NODE-{number}", f"http-{number}", number)
-                 for number in range(1, 6)],
+                 for number in range(1, 8)],
         api=api, status_handler=lambda _message: None,
         em1_enabled=True, poll_seconds=30, poll_jitter=0)
     runtime.start()
     try:
-        assert {api.calls.get(timeout=2)[0] for _ in range(5)} == {
-            f"NODE-{number}" for number in range(1, 6)}
+        assert {api.calls.get(timeout=2)[0] for _ in range(7)} == {
+            f"NODE-{number}" for number in range(1, 8)}
         assert len([thread for thread in runtime.threads
-                    if thread.name.startswith("em1-bridge-poll-")]) == 5
+                    if thread.name.startswith("em1-bridge-poll-")]) == 7
         assert not transport.closed
     finally:
         runtime.stop()

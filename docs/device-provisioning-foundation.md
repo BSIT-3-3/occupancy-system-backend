@@ -18,9 +18,9 @@ nonce hashes and bounded attempt/expiry metadata. PostgreSQL partial unique
 indexes enforce one active HTTP version, one active radio version, one open
 enrollment, and one open challenge per purpose. The existing unique radio
 address constraint remains authoritative.
-New simulated enrollments are capped at five distinct devices until Bridge
-and radio capacity are verified. The current CLI and manifest remain separate
-from this service until dynamic discovery is implemented.
+New enrollments have no fixed five-device limit. Unique device, room, and radio
+identities remain required. Shared-radio capacity must be verified with hardware
+as the fleet grows.
 
 The existing `DEVICE_API_KEY_HASHES` environment map remains the default
 authentication path. `DEVICE_DYNAMIC_CREDENTIALS_ENABLED` is **off** by

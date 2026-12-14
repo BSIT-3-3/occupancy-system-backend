@@ -193,8 +193,6 @@ def discover_devices():
                         "room_number": room_number, "radio_address": device.radio_address,
                         "active_enrollment_id": active.enrollment_id if active else None,
                         "versions": versions})
-    if len(devices) > 5:
-        return error_response("Five-node simulator capacity exceeded", 409)
     return jsonify({"version": 1, "devices": devices})
 
 

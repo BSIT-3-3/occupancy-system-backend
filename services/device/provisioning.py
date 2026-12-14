@@ -245,12 +245,6 @@ def start_enrollment(device_id, *, actor_id, idempotency_key, device_kind,
             raise ConflictError("Rotation requires active provisioned credentials")
         if db.session.get_bind().dialect.name == "postgresql":
             db.session.execute(text("SELECT pg_advisory_xact_lock(4261701)"))
-        if action == "ENROLL":
-            allocated = db.session.scalar(select(func.count(func.distinct(
-                DeviceEnrollment.device_id))).where(
-                    DeviceEnrollment.stage.in_((*OPEN_STAGES, "ACTIVE")))) or 0
-            if allocated >= 5:
-                raise ConflictError("Five Room Nodes are already enrolled")
         if action == "ROTATE" or device.radio_address is not None:
             address = device.radio_address
         else:

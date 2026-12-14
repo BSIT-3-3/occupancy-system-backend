@@ -21,7 +21,8 @@ for automatic manifest handoff. No Internet connection is used.
   The Bridge now watches the shared manifest directory and adds newly activated
   Room Nodes without a restart. If the USB Gateway disconnects, the running
   Bridge waits for the same port and reconnects without a new sign-in. It
-  supports up to five nodes. The existing
+  has no fixed enrollment count limit; shared-radio throughput must be
+  validated as nodes are added. The existing
   `--manifest` and `--manifest-dir` options remain supported. It uses the
   administrator session entered at startup and rotates that session's refresh
   token in memory; it does not store the password.

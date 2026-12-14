@@ -1,0 +1,108 @@
+"""Shared Nano USB configuration and private Gateway manifest operations.
+
+This module has no CLI, Flask route, or simulation imports so both the manual
+installer and Desktop onboarding service can use the same wire implementation.
+"""
+
+import json
+import os
+import struct
+import time
+from pathlib import Path
+
+import serial
+
+from services.device.provisioning_secrets import DirectoryEnrollmentSecrets
+
+CONFIG_FORMAT = "<4sBIH21s12sB32sB32sH"
+
+
+def crc16(data):
+    value = 0xFFFF
+    for byte in data:
+        value ^= byte << 8
+        for _ in range(8):
+            value = ((value << 1) ^ 0x1021) & 0xFFFF if value & 0x8000 else value << 1 & 0xFFFF
+    return value
+
+
+def _field(value, width):
+    encoded = value.encode("ascii")
+    if (not encoded or len(encoded) >= width or b"|" in encoded
+            or not value.isprintable()):
+        raise ValueError("Device ID or room number cannot fit the Nano configuration")
+    return encoded.ljust(width, b"\x00")
+
+
+def build_config(*, generation, device_id, room_number, address, key_id,
+                 radio_key, previous_key_id=0, previous_radio_key=None):
+    if not 1 <= generation <= 0xFFFFFFFF or not 1 <= address <= 65534 \
+            or not 1 <= key_id <= 255 or len(radio_key) != 32:
+        raise ValueError("Invalid physical configuration")
+    if previous_key_id and (not 1 <= previous_key_id <= 255
+                            or previous_key_id == key_id
+                            or previous_radio_key is None or len(previous_radio_key) != 32):
+        raise ValueError("Invalid prior radio key version")
+    first_id, first_key = ((previous_key_id, previous_radio_key)
+                           if previous_key_id else (key_id, radio_key))
+    second_id, second_key = ((key_id, radio_key) if previous_key_id
+                             else (0, bytes(32)))
+    body = struct.pack(CONFIG_FORMAT, b"EM1C", 1, generation, address,
+                       _field(device_id, 21), _field(room_number, 12),
+                       first_id, first_key, second_id, second_key, 0)
+    return body[:-2] + struct.pack("<H", crc16(body[:-2]))
+
+
+def _query(node):
+    node.reset_input_buffer()
+    line = b""
+    for _ in range(2):
+        node.write(b"EM1Q")
+        line = node.readline().strip()
+        if line:
+            break
+    if not line:
+        raise RuntimeError(
+            "No EM1Q reply at 9600 baud. Upload the current Room Node sketch "
+            "and close other serial programs before retrying the same enrollment"
+        )
+    try:
+        line = line.decode("ascii", errors="strict")
+    except UnicodeError as error:
+        raise RuntimeError("Room Node USB reply is not ASCII at 9600 baud") from error
+    if line == "EM1Q|UNPROVISIONED":
+        return None
+    parts = line.split("|")
+    if len(parts) != 7 or parts[0] != "EM1Q" or parts[6] not in ("IDLE", "ACTIVE"):
+        raise RuntimeError(
+            "Room Node USB identity format is incompatible. Upload the current "
+            "Room Node sketch before retrying the same enrollment"
+        )
+    key_ids = [int(item) for item in parts[5].split(",")]
+    if len(key_ids) != 2:
+        raise RuntimeError("Room Node key-version response is invalid")
+    return {"device_id": parts[1], "room_number": parts[2],
+            "address": int(parts[3]), "generation": int(parts[4]),
+            "key_ids": key_ids, "state": parts[6]}
+
+
+def _serial_port(port):
+    connection = serial.Serial(port=port, baudrate=9600, timeout=3, write_timeout=3)
+    time.sleep(2.5)  # A Nano normally resets when the USB serial port opens.
+    return connection
+
+
+def _write_private_manifest(path, data):
+    path = Path(path)
+    if path.is_symlink() or path.exists() or path.parent.is_symlink():
+        raise ValueError("Choose a new private manifest path; existing files are not overwritten")
+    path = path.parent.resolve() / path.name
+    private = DirectoryEnrollmentSecrets(path.parent)
+    private.root.mkdir(parents=True, exist_ok=True)
+    private._protect_directory()
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+                   "w", encoding="utf-8") as stream:
+        json.dump(data, stream, sort_keys=True)
+        stream.flush()
+        os.fsync(stream.fileno())
+    return path

@@ -118,8 +118,6 @@ class EmergencyBridge:
             raise ValueError("Physical EM1 transport is disabled")
         if not 0.1 <= poll_seconds <= 60 or not 0 <= poll_jitter <= 0.5:
             raise ValueError("Invalid bounded EM1 poll configuration")
-        if len(devices) > 5:
-            raise ValueError("EM1 prototype supports at most five provisioned devices")
         self.transport = transport
         self.api = api
         self.status_handler = status_handler
@@ -176,9 +174,9 @@ class EmergencyBridge:
 
     def refresh_devices(self, devices):
         """Atomically replace active routing and start workers for new nodes."""
-        if len(devices) > 5 or len({d.device_id for d in devices}) != len(devices) \
+        if len({d.device_id for d in devices}) != len(devices) \
                 or len({d.radio_address for d in devices}) != len(devices):
-            raise ValueError("At most five distinct provisioned devices are supported")
+            raise ValueError("Provisioned devices require distinct identities and radio addresses")
         if any(not d.device_key or not 1 <= d.radio_address <= 65534 for d in devices):
             raise ValueError("Dynamic devices require valid routing and HTTP credentials")
         new_devices = {device.device_id: device for device in devices}

@@ -39,7 +39,7 @@ def _state_directory(identity):
 
 
 class DynamicDevelopmentRuntime:
-    """Refresh a five-node simulated fleet without replacing persistent nodes."""
+    """Refresh a simulated fleet without replacing persistent nodes."""
 
     def __init__(self, status_class, interval_seconds, *, session=None, output=print):
         self.app = create_app()
@@ -129,8 +129,8 @@ class DynamicDevelopmentRuntime:
     def refresh_once(self):
         payload = self._request("GET", "/api/em1/development/devices", agent=True)
         rows = payload.get("devices")
-        if payload.get("version") != 1 or not isinstance(rows, list) or len(rows) > 5:
-            raise ValueError("Invalid or over-capacity dynamic simulator discovery")
+        if payload.get("version") != 1 or not isinstance(rows, list):
+            raise ValueError("Invalid dynamic simulator discovery")
         room_ids = set()
         device_ids = set()
         addresses = set()
