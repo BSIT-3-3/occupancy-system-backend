@@ -50,6 +50,12 @@ const int CONFIG_OFFSET = 0;
 const int CONFIG_B_OFFSET = 128;
 const int STATE_A_OFFSET = 256;
 const int STATE_B_OFFSET = STATE_A_OFFSET + sizeof(NodeState);
+static_assert(sizeof(NodeConfig) == 112, "EM1 configuration layout changed");
+static_assert(sizeof(NodeState) == 30, "EM1 state layout changed");
+static_assert(CONFIG_OFFSET + sizeof(NodeConfig) <= CONFIG_B_OFFSET,
+              "EM1 configuration slots overlap");
+static_assert(CONFIG_B_OFFSET + sizeof(NodeConfig) <= STATE_A_OFFSET,
+              "EM1 configuration and state slots overlap");
 NodeConfig config;
 NodeState state;
 int currentConfigOffset = CONFIG_B_OFFSET;
@@ -411,13 +417,13 @@ static void installUsbConfig() {
   NodeConfig check;
   EEPROM.get(destination, check);
   if (memcmp(&check, &incoming, sizeof(incoming))) {
-    Serial.println(F("EM1I|WRITE_FAILED")); return;
+    Serial.println(F("EM1I|CONFIG_WRITE_FAILED")); return;
   }
   if (!prior) {
     memset(&state, 0, sizeof(state));
     currentStateOffset = STATE_B_OFFSET;
     if (!saveState()) {
-      Serial.println(F("EM1I|WRITE_FAILED")); return;
+      Serial.println(F("EM1I|STATE_WRITE_FAILED")); return;
     }
   }
   provisioned = false; // Power-cycle/reopen USB before challenge proof.

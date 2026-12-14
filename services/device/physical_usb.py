@@ -21,6 +21,10 @@ _INSTALL_FAILURES = {
     b"EM1I|RECOVERY_REQUIRED":
         "RECOVERY_REQUIRED: EEPROM emergency state is not blank or generation is invalid",
     b"EM1I|WRITE_FAILED": "WRITE_FAILED: EEPROM verification failed",
+    b"EM1I|CONFIG_WRITE_FAILED":
+        "CONFIG_WRITE_FAILED: EEPROM configuration slot read-back differs from what was written",
+    b"EM1I|STATE_WRITE_FAILED":
+        "STATE_WRITE_FAILED: EEPROM emergency state slot read-back differs from what was written",
 }
 
 

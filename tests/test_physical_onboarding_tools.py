@@ -66,6 +66,8 @@ def test_usb_config_rotation_and_invalid_inputs():
     (b"EM1I|CONFLICT", "CONFLICT"),
     (b"EM1I|RECOVERY_REQUIRED", "RECOVERY_REQUIRED"),
     (b"EM1I|WRITE_FAILED", "WRITE_FAILED"),
+    (b"EM1I|CONFIG_WRITE_FAILED", "CONFIG_WRITE_FAILED"),
+    (b"EM1I|STATE_WRITE_FAILED", "STATE_WRITE_FAILED"),
     (b"", "NO_VALID_REPLY"),
     (b"secret-material", "NO_VALID_REPLY"),
 ])
