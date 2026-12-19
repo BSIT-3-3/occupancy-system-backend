@@ -150,7 +150,7 @@ def update_user(user_id):
 @admin_required
 def delete_user(user_id):
     try:
-        user_service.delete_user(user_id)
+        user_service.delete_user(user_id, get_jwt_identity())
     except ServiceError as error:
         db.session.rollback()
         return service_error_response(error)
@@ -161,7 +161,7 @@ def delete_user(user_id):
     except SQLAlchemyError as error:
         return database_error_response("user.delete", error)
 
-    return success_response({"message": "User deleted"}, 200)
+    return success_response({"message": "User archived"}, 200)
 
 
 def _transition_account(user_id, action):

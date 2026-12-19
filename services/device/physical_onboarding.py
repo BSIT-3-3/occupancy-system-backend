@@ -34,6 +34,7 @@ from simulation.development import _database_identity
 
 _usb_lock = threading.Lock()
 _gateway_presence_lock = threading.Lock()
+_GATEWAY_PRESENCE_TIMEOUT_SECONDS = 20
 
 
 def available_ports():
@@ -118,8 +119,33 @@ def record_gateway_presence(device_ids, *, actor_id):
                 for value in device_ids) or len(set(device_ids)) != len(device_ids)):
         raise InvalidReferenceError("Invalid Gateway device report")
     with _gateway_presence_lock:
+        now = time.monotonic()
+        current = frozenset(device_ids)
+        previous = current_app.extensions.get("physical_gateway_presence")
+        prior_devices = previous["devices"] if previous else frozenset()
+        if previous is None:
+            event_type = "GATEWAY_PRESENCE_STARTED"
+        elif now - previous["at"] >= _GATEWAY_PRESENCE_TIMEOUT_SECONDS:
+            event_type = "GATEWAY_PRESENCE_RESTORED"
+        elif current != prior_devices:
+            event_type = "GATEWAY_ROUTING_CHANGED"
+        else:
+            event_type = None
+        if event_type is not None:
+            try:
+                add_log(
+                    category="AUDIT", event_type=event_type,
+                    actor_id=str(actor_id), resource_type="physical_gateway",
+                    details={"device_count": len(current),
+                             "added_device_ids": sorted(current - prior_devices),
+                             "removed_device_ids": sorted(prior_devices - current)},
+                )
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+                raise
         current_app.extensions["physical_gateway_presence"] = {
-            "at": time.monotonic(), "devices": frozenset(device_ids)}
+            "at": now, "devices": current}
     return {"accepted": True}
 
 
@@ -132,7 +158,8 @@ def read_connection_status(device_id, *, actor_id):
         manifest_ready, manifest_conflict = False, True
     with _gateway_presence_lock:
         presence = current_app.extensions.get("physical_gateway_presence")
-        gateway_reporting = bool(presence and time.monotonic() - presence["at"] < 20)
+        gateway_reporting = bool(presence and time.monotonic() - presence["at"]
+                                 < _GATEWAY_PRESENCE_TIMEOUT_SECONDS)
         gateway_loaded = bool(gateway_reporting and device_id in presence["devices"])
     return {"device_id": device_id, "manifest_ready": manifest_ready,
             "manifest_conflict": manifest_conflict,

@@ -22,6 +22,7 @@ PENDING_APPROVAL = "PENDING_APPROVAL"
 ACTIVE = "ACTIVE"
 INACTIVE = "INACTIVE"
 REJECTED = "REJECTED"
+ARCHIVED = "ARCHIVED"
 
 
 def register_user(data):
@@ -104,7 +105,7 @@ def create_user(data):
 
 
 def list_users():
-    return db.session.query(User).all()
+    return db.session.query(User).filter(User.status != ARCHIVED).all()
 
 
 def get_user(user_id):
@@ -117,6 +118,8 @@ def update_user(user, data):
         user = _locked_user(user.user_id)
         if user is None:
             raise NotFoundError("User not found")
+        if (user.status or "").upper() == ARCHIVED:
+            raise ConflictError("Archived accounts cannot be edited")
         role = db.session.get(Role, data["role_id"])
         if role is None or role.role_name != ADMIN_ROLE_NAME:
             raise InvalidReferenceError("Only ADMIN accounts are supported")
@@ -142,16 +145,26 @@ def update_user(user, data):
         raise
 
 
-def delete_user(user_id):
+def delete_user(user_id, actor_id):
+    """Archive an account and revoke access while retaining historical references."""
     try:
         _lock_admin_role()
         user = _locked_user(user_id)
         if user is None:
             raise NotFoundError("User not found")
+        if str(user.user_id) == str(actor_id):
+            raise ConflictError("You cannot delete your own account")
+        previous_status = (user.status or "").upper()
+        if previous_status == ARCHIVED:
+            raise ConflictError("Account is already deleted")
         _require_another_active_admin(user)
-        db.session.delete(user)
+        user.status = ARCHIVED
+        _revoke_user_sessions(user.user_id)
+        add_log(category="AUDIT", event_type="USER_ARCHIVED", actor_id=str(actor_id),
+                resource_type="user", resource_id=str(user.user_id),
+                details={"previous_status": previous_status, "new_status": ARCHIVED})
         db.session.commit()
-        return True
+        return user
     except SQLAlchemyError:
         db.session.rollback()
         raise

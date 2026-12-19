@@ -113,6 +113,19 @@ def _entry_for_response(response):
             "details": details,
         }
 
+    if endpoint == "device_management.physical_gateway_presence":
+        # The service audits only first reports, routing changes, and recovery
+        # after a reporting gap. Routine successful reports are monitoring data.
+        if status in (400, 401, 403, 409, 429):
+            return {
+                "category": "AUDIT",
+                "event_type": "GATEWAY_PRESENCE_REJECTED",
+                "actor_id": _actor_id(),
+                "resource_type": "physical_gateway",
+                "details": details,
+            }
+        return None
+
     if (
         blueprint in _AUDITED_BLUEPRINTS
         and request.method

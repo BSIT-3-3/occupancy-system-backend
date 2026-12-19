@@ -88,8 +88,60 @@ def test_update_and_delete_user_preserve_existing_endpoint_contract(client, app)
 
     deleted = client.delete(f"/users/{user_id}")
     assert deleted.status_code == 200
-    assert deleted.json == {"message": "User deleted"}
-    assert client.get(f"/users/{user_id}").status_code == 404
+    assert deleted.json == {"message": "User archived"}
+    assert all(user["user_id"] != user_id for user in client.get("/users").json)
+    assert client.get(f"/users/{user_id}").json["status"] == "ARCHIVED"
+    assert client.delete(f"/users/{user_id}").status_code == 409
+    assert client.put(f"/users/{user_id}", json={
+        "username": "after", "role_id": role_id}).status_code == 409
+
+
+def test_delete_archives_profile_and_audit_and_revokes_access(
+    client, unauthenticated_client, app
+):
+    from database.models.activity_log import ActivityLog
+    from database.models.refresh_token import RefreshToken
+    from database.models.user_session import UserSession
+
+    registration = unauthenticated_client.post("/api/auth/register", json={
+        "username": "archive-candidate", "password": "registration-password",
+        "confirm_password": "registration-password", "first_name": "Archive",
+        "last_name": "Candidate"})
+    assert registration.status_code == 201
+    user_id = registration.json["user"]["user_id"]
+    assert client.post(f"/users/{user_id}/approve").status_code == 200
+    login = unauthenticated_client.post("/api/auth/login", json={
+        "username": "archive-candidate", "password": "registration-password"})
+    assert login.status_code == 200
+    token = login.json["access_token"]
+    assert unauthenticated_client.get("/users", headers={
+        "Authorization": f"Bearer {token}"}).status_code == 200
+    assert unauthenticated_client.delete(f"/users/{user_id}").status_code == 401
+    assert unauthenticated_client.delete(f"/users/{user_id}", headers={
+        "Authorization": f"Bearer {token}"}).status_code == 409
+
+    deleted = client.delete(f"/users/{user_id}")
+    assert deleted.status_code == 200
+    assert all(user["user_id"] != user_id for user in client.get("/users").json)
+    assert client.post(f"/users/{user_id}/activate").status_code == 409
+    assert unauthenticated_client.get("/users", headers={
+        "Authorization": f"Bearer {token}"}).status_code in (401, 403)
+    assert unauthenticated_client.post("/api/auth/login", json={
+        "username": "archive-candidate", "password": "registration-password"}).status_code == 403
+    with app.app_context():
+        user = db.session.get(User, user_id)
+        assert user.status == "ARCHIVED"
+        assert db.session.get(UserProfile, user_id) is not None
+        assert all(session.revoked_at is not None for session in
+                   db.session.query(UserSession).filter_by(user_id=user_id))
+        session_ids = [session.session_id for session in
+                       db.session.query(UserSession).filter_by(user_id=user_id)]
+        assert all(token.revoked_at is not None for token in
+                   db.session.query(RefreshToken).filter(
+                       RefreshToken.session_id.in_(session_ids)))
+        audit = db.session.query(ActivityLog).filter_by(
+            event_type="USER_ARCHIVED", resource_id=str(user_id)).one()
+        assert audit.actor_id == str(app.config["TEST_ADMIN_ID"])
 
 
 def test_user_database_failure_rolls_back_and_hides_exception(
